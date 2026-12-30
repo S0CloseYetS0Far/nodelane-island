@@ -36,6 +36,10 @@ impl PluginTab {
 pub(super) struct Detail {
     pub id: Arc<str>,
     pub tab: PluginTab,
+    pub width_slider: Option<(
+        island_core::activity::CompactOverride,
+        gpui::Entity<gpui_component::slider::SliderState>,
+    )>,
     from: Page,
     scroll: ScrollHandle,
     menu_focus: Option<FocusHandle>,
@@ -316,6 +320,7 @@ impl Panel {
         self.detail = Some(Detail {
             id,
             tab,
+            width_slider: None,
             menu_focus,
             from: self.page,
             scroll: std::mem::take(&mut self.scroll),

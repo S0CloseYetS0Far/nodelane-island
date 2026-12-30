@@ -443,6 +443,14 @@ pub fn apply(s: &mut Snapshot, command: &Command) {
         Command::DockPosition(value) => s.environment.dock_position = *value,
         Command::Scale(value) => s.environment.scale = *value,
         Command::MinimalThreshold(value) => s.environment.minimal_threshold = *value,
+        Command::CompactWidth(id, pref) => {
+            if let Some(p) = Arc::make_mut(&mut s.plugins)
+                .iter_mut()
+                .find(|p| p.id == *id)
+            {
+                p.policy.compact_width = *pref;
+            }
+        }
         Command::AutoHideDock(value) => s.environment.auto_hide_dock = *value,
         Command::KeepVisibleDuringActivity(value) => {
             s.environment.hide_policy.keep_visible_during_activity = *value

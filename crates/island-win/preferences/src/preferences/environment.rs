@@ -771,9 +771,14 @@ impl Panel {
             let (id, plugin) = choices[index];
             let name = &plugin.name;
             let stage = match snapshot.previews.get(id) {
-                Some(Ok(response)) => {
-                    self.stage(key(("home", id)), response.clone(), None, name, cx)
-                }
+                Some(Ok(response)) => self.stage(
+                    key(("home", id)),
+                    response.clone(),
+                    None,
+                    plugin.policy.compact_width,
+                    name,
+                    cx,
+                ),
                 result => super::preview::stage_frame(c).child(caption(
                     c,
                     if result.is_none() {

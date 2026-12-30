@@ -511,6 +511,9 @@ impl Panel {
             });
             if let Some(error) = failure {
                 self.error = Some(error.clone());
+                if let Some(detail) = &mut self.detail {
+                    detail.width_slider = None;
+                }
             } else if next.error.is_none()
                 && let Some(old) = &self.snapshot.error
             {

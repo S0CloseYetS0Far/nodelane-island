@@ -5,7 +5,10 @@ pub(super) use stepper::stepper;
 
 use super::options::{Finite, Options, Target};
 use island_core::{
-    activity::{ActivityViews, ExpandedSize, ExpandedViews, Extent, Presentation, TransientRoot},
+    activity::{
+        ActivityViews, CompactMode, CompactWidth, ExpandedSize, ExpandedViews, Extent,
+        Presentation, TransientRoot,
+    },
     layout::{Identity, NodeId, Slot, ViewPath, segmented_cell},
     view::{
         Align, Button, ButtonHold, Common, EditorEvent, Grid, Key, MAX_GRID_ITEMS, MAX_PAGES, Rect,
@@ -584,6 +587,7 @@ impl Snapshot {
 
     fn compact(&mut self, compact: &Options, table: &Options) -> Result<ActivityViews> {
         let views = ActivityViews {
+            compact_width: compact_width(compact)?,
             background: self.background(table, "background", Slot::CapsuleBackground)?,
             background_vertical: self.background(
                 table,
@@ -925,6 +929,42 @@ impl Snapshot {
     }
 }
 
+fn compact_width(compact: &Options) -> Result<CompactWidth> {
+    let max = compact.number("max_width")?;
+    if max.is_some_and(|w| w <= 0.) {
+        return Err(Error::runtime(
+            "compact.max_width requires a positive DIP value",
+        ));
+    }
+    let key = match compact.get::<Value>("width_key")? {
+        None => None,
+        Some(Value::String(s)) if !s.as_bytes().is_empty() => Some(Arc::from(s.to_str()?.as_ref())),
+        _ => {
+            return Err(Error::runtime(
+                "compact.width_key requires a nonempty string",
+            ));
+        }
+    };
+    let mode = match compact.get::<Value>("width_mode")? {
+        None => Some(CompactMode::Auto),
+        Some(Value::String(s)) => CompactMode::parse(&s.to_str()?),
+        _ => None,
+    };
+    match mode {
+        Some(CompactMode::Stable) => Ok(CompactWidth::Stable { max, key }),
+        _ if key.is_some() => Err(Error::runtime(
+            "compact.width_key requires width_mode = 'stable'",
+        )),
+        Some(CompactMode::Fixed) => max
+            .map(CompactWidth::Fixed)
+            .ok_or_else(|| Error::runtime("fixed width requires compact.max_width")),
+        Some(CompactMode::Auto) => Ok(max.map_or(CompactWidth::Theme, CompactWidth::Auto)),
+        None => Err(Error::runtime(
+            "compact.width_mode must be auto, stable or fixed",
+        )),
+    }
+}
+
 pub(crate) fn views(table: Table) -> Result<(ActivityViews, Actions)> {
     let compact = table.get("compact")?;
     let expanded: Options = table.get("expanded")?;
@@ -1041,6 +1081,9 @@ fn content(view: &View) -> bool {
 
 // 用户可随时切换打扰等级；发布和预览都必须有对应内容，不能从另一种呈现拼凑。
 pub(crate) fn validate_alert(views: &ActivityViews) -> Result<()> {
+    if views.compact_width != CompactWidth::Theme {
+        return Err(Error::runtime("custom Compact width requires Activity"));
+    }
     let expanded = &views.expanded;
     if expanded.width.is_some() || expanded.height.is_some() {
         return Err(Error::runtime(
@@ -1162,6 +1205,9 @@ pub(crate) fn transient_views(
         }
         (views, None, actions)
     };
+    if views.compact_width != CompactWidth::Theme {
+        return Err(Error::runtime("custom Compact width requires Activity"));
+    }
     if actions
         .callbacks
         .iter()

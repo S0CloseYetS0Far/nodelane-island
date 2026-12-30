@@ -895,10 +895,14 @@ impl Form<'_, '_> {
                         .children(action.as_ref().map(|a| self.action(session, id, a))),
                 )
             }
-            Node::IslandPreview(response) => {
-                self.panel
-                    .stage(id, response.clone(), None, &self.plugin.name, self.cx)
-            }
+            Node::IslandPreview(response) => self.panel.stage(
+                id,
+                response.clone(),
+                None,
+                self.plugin.policy.compact_width,
+                &self.plugin.name,
+                self.cx,
+            ),
             Node::Image(item) | Node::Avatar(item) | Node::QrCode(item) => {
                 let Some(frame) = self.panel.images.get(&item.source) else {
                     return div().child(self.display.caption(c, ("alt", id), item.alt.clone()));

@@ -36,7 +36,7 @@ assert(island.theme.apply {
 | `compact_height` | 34 | 横排高度，也是左右停靠时的胶囊宽度。 |
 | `compact_padding_x`、`compact_padding_y` | 自动、5 | 单单元每侧内边距。自动值依端部内容为 6、10 或 12；显式值对两端均生效。 |
 | `compact_gap` | 20 | 单单元 leading 和 trailing 同时存在时的最小间距。 |
-| `slot_max_width` | 132 | 每个横排 Compact Slot 的宽度上限，含多单元和 Transient。 |
+| `slot_max_width` | 132 | 每个横排 Compact Slot 的常规宽度上限，含多单元和 Transient。Activity 可用 [`compact.max_width`](views/index.md#单元最大宽度与稳定宽度) 请求余宽。 |
 | `segment_inset` | 4 | 胶囊外缘到单元热区的内缩量。横排完整单元高、竖排完整单元宽为 `compact_height - 2 × segment_inset`。 |
 | `segment_gap` | 4 | 相邻单元热区之间的留白，含更多入口。 |
 | `segment_min_width` | 26 | 横排完整单元的最小宽度。 |
@@ -52,7 +52,7 @@ assert(island.theme.apply {
 
 省略预留量时沿用[内置窄屏预算](../design/visual-and-motion.md)。显式指定时，从本屏工作区宽度扣除一次预留量，尽量保留 `compact_min_width`，同时两端各留至少 8 DIP。设为 `0` 可用到这两条边距。预留量不改变竖排、更多列表和任务栏内的预算。
 
-横排单单元遇到单 Slot 根 View 的 `frame.w = "fit"` 或展开迁移时，可收窄到 `compact_height`；仍受最大宽度和可用空间限制。多单元按内容定宽，精简触发长度沿用用户设置。只有可见且能节省主轴长度的 Minimal 才参与精简。横排用宽度、竖排用高度计算节省量，另一轴受胶囊内框限制。更多列表每行按单单元 Compact 排版。
+横排单单元遇到单 Slot 根 View 的 `frame.w = "fit"` 或展开迁移时，可收窄到 `compact_height`。Activity 显式设置 `compact.max_width` 时以该值替代常规上限，下限取 `compact_height`。多单元先回收额外宽度，再按用户设置触发精简。只有可见且能节省主轴长度的 Minimal 才参与精简。横排用宽度、竖排用高度计算节省量，另一轴受胶囊内框限制。更多列表每行按单单元 Compact 排版。
 
 底部任务栏两端的实测空隙分别计算。宽度至少为 `compact_min_width + 16`、高度至少为 `compact_height` 才能入槽。两端各留 8 DIP，其余宽度全部可用，多单元没有额外槽宽上限。例如最小宽 96、高 24 的主题可进入 112 × 24 DIP 的空隙；上例最小宽 196、高 44，需要 212 × 44 DIP。切换主题或系统按钮挤占空间时，放不下的胶囊立即退到同侧工作区，空间恢复后回位。
 

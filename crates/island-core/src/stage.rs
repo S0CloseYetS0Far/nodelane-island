@@ -533,6 +533,8 @@ pub struct Stage<M> {
     /// 临时窗口固定首发锚点，保持独立的工作区和 DPI。
     pin: Option<transient::Pin>,
     cache: HashMap<LayoutKey, Arc<Layout>>,
+    // 单单元和同舱单元的内边距不同。每个活动只记当前 width_key 的两个值。
+    compact_widths: HashMap<ActivityId, [f32; 2]>,
     more: Arc<Layout>,
     // 文件顺序就是停放顺序，与插件上线顺序及临时的绘制层级无关。
     placements: Vec<(GroupId, DetachedGroup)>,
@@ -619,6 +621,7 @@ impl<M: TextMeasurer> Stage<M> {
             preview: None,
             pin: None,
             cache: HashMap::new(),
+            compact_widths: HashMap::new(),
             placements: Vec::new(),
             parks: BTreeMap::new(),
             order: 0,
@@ -1069,7 +1072,19 @@ impl<M: TextMeasurer> Stage<M> {
                     self.next_interaction();
                 }
                 let owner = match &command {
-                    HostCommand::Upsert(a) => Owner::Activity(a.id.clone()),
+                    HostCommand::Upsert(a) => {
+                        if self.compact_widths.contains_key(&a.id)
+                            && (!self.arbiter.activity_live(&a.id)
+                                || self.arbiter.activity(&a.id).is_none_or(|old| {
+                                    old.views.width_identity() != a.views.width_identity()
+                                        || old.views.compact_override.is_none()
+                                            && a.views.compact_mode() != Some(CompactMode::Stable)
+                                }))
+                        {
+                            self.compact_widths.remove(&a.id);
+                        }
+                        Owner::Activity(a.id.clone())
+                    }
                     HostCommand::Transient(_) | HostCommand::UpdateTransient(_) => unreachable!(),
                     HostCommand::End(id) => Owner::Activity(id.clone()),
                     HostCommand::Alert(a) => Owner::Alert(a.id.clone()),
@@ -1110,6 +1125,17 @@ impl<M: TextMeasurer> Stage<M> {
             }
             Input::Configure(plugin, p) => {
                 self.wheel_delta = 0;
+                let old_width = self.arbiter.compact_override(&plugin);
+                if old_width != p.compact_width {
+                    // 只调整稳定上限时保留本轮记录，布局会按新上限裁切。
+                    if old_width.map(|w| w.mode) != p.compact_width.map(|w| w.mode) {
+                        self.compact_widths.retain(|id, _| id.plugin != plugin);
+                    }
+                    self.cache.retain(|k, _| {
+                        !matches!(&k.owner, Owner::Activity(id) if id.plugin == plugin)
+                            || !matches!(k.form, Form::Compact(..))
+                    });
+                }
                 self.retain_alert_loops(|_, id, channel| {
                     id.plugin != plugin || p.alert_sound(channel) != "none"
                 });

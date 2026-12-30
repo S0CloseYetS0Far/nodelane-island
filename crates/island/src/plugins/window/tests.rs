@@ -1137,6 +1137,92 @@ fn theme_window_persists_the_choice_and_last_slider_value() -> Result<()> {
 }
 
 #[test]
+fn compact_width_updates_live_policy_and_config_without_restarting_the_plugin() -> Result<()> {
+    use island_core::activity::{CompactMode, CompactOverride};
+    isolated_window(|controls, dir| {
+        let file = dir.join("config.toml");
+        fs::write(
+            &file,
+            "# 保留\n[plugins.probe]\npriority = 75\n[plugins.probe.settings]\ncount = 3\n",
+        )?;
+        fs::write(dir.join("plugins/probe.lua"), PLUGIN)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let runtime = Arc::new(start_runtime(move |input| match input {
+            Input::Configure(id, p) if &*id == "probe" => tx.send(p.compact_width).is_ok(),
+            _ => true,
+        })?);
+        let mut window = Window::connect(controls, runtime.clone())?;
+        let live = ChannelId::new("probe", "live");
+        let notice = ChannelId::new("probe", "notice");
+        window.dispatch(Command::VisibleChannels(vec![live.clone(), notice.clone()]))?;
+        let first = until(&mut window, |s| s.previews.len() == 2);
+        let generation = first.plugins[0].generation.unwrap();
+        let command = |pref| Command::CompactWidth("probe".into(), pref);
+        assert!(
+            window
+                .dispatch(command(Some(CompactOverride {
+                    mode: CompactMode::Auto,
+                    width: 0
+                })))
+                .is_err()
+        );
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, None);
+        for pref in [
+            Some(CompactOverride {
+                mode: CompactMode::Stable,
+                width: 320,
+            }),
+            Some(CompactOverride {
+                mode: CompactMode::Fixed,
+                width: 412,
+            }),
+            Some(CompactOverride {
+                mode: CompactMode::Auto,
+                width: 226,
+            }),
+            None,
+        ] {
+            window.dispatch(command(pref))?;
+            let updated = until(&mut window, |s| s.plugins[0].policy.compact_width == pref);
+            assert_eq!(updated.plugins[0].generation, Some(generation));
+            // 复用插件提供的原始预览，偏好进程按最新宿主策略排版。
+            assert!(Arc::ptr_eq(
+                updated.previews[&live].as_ref().unwrap(),
+                first.previews[&live].as_ref().unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                updated.previews[&notice].as_ref().unwrap(),
+                first.previews[&notice].as_ref().unwrap()
+            ));
+            while rx.recv_timeout(Duration::from_secs(5))? != pref {}
+            runtime.writers.config.flush()?;
+            let saved = &island_script::discover(&dir)?.plugins[0];
+            assert_eq!(saved.policy.compact_width, pref);
+            assert_eq!(saved.policy.priority, Some(75));
+            assert_eq!(saved.settings["count"].as_integer(), Some(3));
+        }
+        let saved = fs::read_to_string(file)?;
+        assert!(saved.contains("# 保留") && !saved.contains("compact_width"));
+        drop(window);
+        Arc::into_inner(runtime).unwrap().supervisor.shutdown()?;
+        for invalid in ["0", "801", "1.5", "'120'"] {
+            fs::write(
+                dir.join("config.toml"),
+                format!(
+                    "[plugins.probe]\npriority = 75\ncompact_width = {{ mode = 'auto', width = {invalid} }}\n"
+                ),
+            )?;
+            let parsed = island_script::discover(&dir)?;
+            let probe = &parsed.plugins[0];
+            assert_eq!(probe.policy.priority, Some(75));
+            assert_eq!(probe.policy.compact_width, None);
+            assert_eq!(probe.settings_diagnostics[0].key, "compact_width");
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn implicit_activity_accepts_the_same_priority_as_a_declared_channel() -> Result<()> {
     isolated_window(|controls, dir| {
         fs::write(

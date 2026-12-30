@@ -69,6 +69,17 @@ pub fn settled_with_theme<M: TextMeasurer>(
         // 展开体限高 2160 DIP，极大的锚点或净距也不能突破原离屏纹理预算。
         height = needed.clamp(height, 2160. + reserve.min(default_reserve));
     }
+    // 离屏预览也要给横排单元留出 Dock 预留量，避免自定义宽度总被模拟工作区截在 320。
+    if level.is_none()
+        && mode != Mode::Vertical
+        && let Some(max) = response.views.compact_max_width()
+    {
+        let reserve = LayoutMetrics::get(theme.as_deref())
+            .capsule
+            .dock_reserve
+            .unwrap_or(288.);
+        width = width.max((max + reserve).min(3840.));
+    }
     let width = width + 32.;
     let area = Rect::new(-width * 0.5, 0., width, height);
     let mut stage = Stage::new(
@@ -105,6 +116,15 @@ pub fn settled_with_theme<M: TextMeasurer>(
             .arbiter
             .command(HostCommand::Alert(Box::new(alert)), Duration::ZERO);
     } else {
+        if response.views.compact_override.is_some() {
+            stage.arbiter.apply_policy(
+                id.plugin.clone(),
+                PluginPolicy {
+                    compact_width: response.views.compact_override,
+                    ..Default::default()
+                },
+            );
+        }
         stage.arbiter.command(
             HostCommand::Upsert(Box::new(ActivitySnapshot {
                 id: id.clone(),

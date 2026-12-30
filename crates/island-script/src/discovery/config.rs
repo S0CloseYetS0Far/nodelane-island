@@ -5,7 +5,10 @@ use super::{
 };
 use island_core::{
     AutoHideDelay, DockPosition, HotkeyConfig, IslandScale, MinimalThreshold, MonitorPolicy,
-    activity::{ChannelPolicy, HOST_ALERT_CHANNEL, InterruptionLevel, Residency},
+    activity::{
+        ChannelPolicy, CompactMode, CompactOverride, HOST_ALERT_CHANNEL, InterruptionLevel,
+        Residency,
+    },
     arbiter::ChannelOverride,
     hotkey::Bindings,
     prefs::{
@@ -223,9 +226,29 @@ enum MotionPolicy {
 struct PluginConfig {
     enabled: Option<bool>,
     priority: Option<i64>,
+    compact_width: Option<Value>,
     settings: Option<toml::Value>,
     #[serde(default)]
     channels: BTreeMap<String, UserChannel>,
+}
+
+pub fn compact_width_to_toml(pref: CompactOverride) -> Value {
+    Value::Table(
+        [
+            ("mode".into(), pref.mode.name().into()),
+            ("width".into(), i64::from(pref.width).into()),
+        ]
+        .into_iter()
+        .collect(),
+    )
+}
+
+fn compact_width(value: &Value) -> Option<CompactOverride> {
+    let fields = value.as_table()?;
+    let mode = CompactMode::parse(fields.get("mode")?.as_str()?)?;
+    let width = u16::try_from(fields.get("width")?.as_integer()?).ok()?;
+    let pref = CompactOverride { mode, width };
+    pref.valid().then_some(pref)
 }
 
 /// 偏好窗口提交前按文件和待写覆盖共同复核，不能用上一次扫描结果覆盖用户刚编辑的键。
@@ -384,6 +407,23 @@ impl Config {
         })?;
         plugin.policy.enabled = config.enabled.unwrap_or(true);
         plugin.policy.priority = config.priority.map(|p| p.clamp(0, 100) as u8);
+        if let Some(value) = config.compact_width {
+            plugin.policy.compact_width = compact_width(&value);
+            if plugin.policy.compact_width.is_none() {
+                plugin.settings_diagnostics.push(OverrideDiagnostic {
+                    path: path.into(),
+                    line: item
+                        .get("compact_width")
+                        .and_then(Item::span)
+                        .map(|s| line_at(&self.source, 1, s.start)),
+                    key: "compact_width".into(),
+                    reason: format!(
+                        "横排宽度应包含 mode（auto、stable 或 fixed）和 width（{}–{} DIP 的整数），已跟随插件",
+                        CompactOverride::MIN, CompactOverride::MAX
+                    ),
+                });
+            }
+        }
         for (name, channel) in config.channels {
             if !valid_channel_name(&name) {
                 let span = item

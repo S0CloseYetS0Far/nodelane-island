@@ -126,6 +126,7 @@ pub struct PluginPolicy {
     pub name: Option<Arc<str>>,
     pub enabled: bool,
     pub priority: Option<u8>,
+    pub compact_width: Option<CompactOverride>,
     pub channels: BTreeMap<Arc<str>, ChannelPolicy>,
     pub channel_meta: BTreeMap<Arc<str>, ChannelMeta>,
     pub sounds: BTreeMap<Arc<str>, PluginSound>,
@@ -138,6 +139,7 @@ impl Default for PluginPolicy {
             name: None,
             enabled: true,
             priority: None,
+            compact_width: None,
             channels: BTreeMap::new(),
             channel_meta: BTreeMap::new(),
             sounds: BTreeMap::new(),
@@ -400,6 +402,10 @@ impl Arbiter {
         self.activities.get(id).map(|a| a.snapshot.as_ref())
     }
 
+    pub(crate) fn compact_override(&self, plugin: &str) -> Option<CompactOverride> {
+        self.policies.get(plugin).and_then(|p| p.compact_width)
+    }
+
     /// 重载宽限期只保留外观，旧插件已不能接收用户正文。
     pub(crate) fn activity_live(&self, id: &ActivityId) -> bool {
         self.activities.get(id).is_some_and(|a| a.grace.is_none())
@@ -559,7 +565,7 @@ impl Arbiter {
         }
     }
 
-    pub(crate) fn upsert(&mut self, snapshot: Box<ActivitySnapshot>) {
+    pub(crate) fn upsert(&mut self, mut snapshot: Box<ActivitySnapshot>) {
         // 同 ID 的 End 和 Upsert 可能在发件箱内合并，不能让旧锚点附到新句柄。
         if self.transient.as_ref().is_some_and(|t| {
             matches!(&t.anchor, TransientAnchor::Activity(id) if id == &snapshot.id)
@@ -568,6 +574,7 @@ impl Arbiter {
             self.end_transient();
         }
         let plugin = self.policies.get(&snapshot.id.plugin);
+        snapshot.views.compact_override = plugin.and_then(|p| p.compact_width);
         let priority = plugin.and_then(|p| p.priority).unwrap_or(snapshot.priority);
         let resolved = resolve(plugin, Publication::Activity(&snapshot.channel));
         self.warn_unknown(&snapshot.id, &resolved);
@@ -756,6 +763,7 @@ impl Arbiter {
             .values_mut()
             .filter(|a| a.snapshot.id.plugin == plugin)
         {
+            a.snapshot.views.compact_override = policy.compact_width;
             let resolved = resolve(Some(&policy), Publication::Activity(&a.snapshot.channel));
             if let ChannelPolicy::Activity { resident } = resolved.policy {
                 a.resident = resident;

@@ -7,8 +7,8 @@ use crate::{
     AutoHideDelay, DockPosition, Hotkey, HotkeyConfig, IslandScale, MinimalThreshold,
     MonitorPolicy, ReducedMotionPolicy,
     activity::{
-        ActivityId, ChannelId, ChannelPolicy, DetachedGroup, InterruptionLevel, Presentation,
-        Residency,
+        ActivityId, ChannelId, ChannelPolicy, CompactOverride, DetachedGroup, InterruptionLevel,
+        Presentation, Residency,
     },
     arbiter::PluginPolicy,
     stage::{HidePolicy, WindowMode},
@@ -438,6 +438,7 @@ pub enum Command {
     DockPosition(DockPosition),
     Scale(IslandScale),
     MinimalThreshold(MinimalThreshold),
+    CompactWidth(Arc<str>, Option<CompactOverride>),
     AutoHideDock(bool),
     AutoHideDelay(AutoHideDelay),
     KeepVisibleDuringActivity(bool),

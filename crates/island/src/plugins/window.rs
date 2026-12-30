@@ -309,6 +309,7 @@ impl Window {
             Command::DockPosition(position) => runtime.dock_position(position)?,
             Command::Scale(scale) => runtime.scale(scale)?,
             Command::MinimalThreshold(threshold) => runtime.minimal_threshold(threshold)?,
+            Command::CompactWidth(id, pref) => runtime.compact_width(&id, pref)?,
             Command::AutoHideDock(enabled) => runtime.auto_hide_dock(enabled)?,
             Command::AutoHideDelay(delay) => runtime.auto_hide_delay(delay)?,
             Command::KeepVisibleDuringActivity(value) => {

@@ -458,14 +458,14 @@ fn pages() {
 fn markdown() {
     let (prefs, _rx) = window(Target::Settings("clock".into()));
     let select = |x, y, end_x, end_y| {
-        drag(&prefs, x, y, end_x, end_y);
+        drag(&prefs, x, y + WIDTH_CARD, end_x, end_y + WIDTH_CARD);
         drive(&prefs, |_, w, cx| {
             gpui_base::TextSelection::selected_text(w, cx)
         })
     };
     assert_eq!(select(990., 500., 1015., 500.), "专注");
     shot(&prefs, "text-selection");
-    click(&prefs, 600., 500.);
+    click(&prefs, 600., 500. + WIDTH_CARD);
     action(&prefs, "markdown");
     shot(&prefs, "markdown");
     assert!(select(244., 310., 540., 310.).contains("25 分钟"));
@@ -475,7 +475,7 @@ fn markdown() {
         select(737., 523., 935., 541.),
         r"C:\Users\Island\Music\Focus\Sounds\专注计划\轻柔钢琴\结束提示音.wav"
     );
-    click(&prefs, 600., 500.);
+    click(&prefs, 600., 500. + WIDTH_CARD);
     compact_dark(&prefs);
     shot(&prefs, "markdown-compact");
     action(&prefs, "code");
@@ -494,13 +494,13 @@ fn filter_bar_text() {
     let (prefs, rx) = window(Target::Settings("clock".into()));
     action(&prefs, "filter");
     shot(&prefs, "filter-bar");
-    click(&prefs, 420., 210.);
+    click(&prefs, 420., 210. + WIDTH_CARD);
     type_input(&prefs, "中文");
     keypress(&prefs, "enter");
     // 插件仍在处理首次提交，重建后应能在原焦点继续输入。
     action(&prefs, "redraw");
     type_input(&prefs, "名");
-    click(&prefs, 1010., 210.);
+    click(&prefs, 1010., 210. + WIDTH_CARD);
     action(&prefs, "done");
     let mut events = rx.try_iter().filter_map(|cmd| match cmd {
         Command::Action { event, .. } => Some(event),
@@ -567,6 +567,116 @@ fn uninstall_storage() {
         }
         prefs.shutdown().unwrap();
     }
+}
+
+// 跟随插件时宽度设置行及其后间距，后续表单控件以原内容区为基准。
+const WIDTH_CARD: f32 = 81.;
+
+#[test]
+#[ignore = "私有桌面检查横排宽度策略、滑块和恢复插件设置"]
+fn compact_width() {
+    use island_core::activity::{CompactMode, CompactOverride};
+    use std::time::Instant;
+    let (prefs, rx) = window(Target::Settings("music".into()));
+    let next = |step: &str| {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let cmd = rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .expect(step);
+            if let Command::CompactWidth(id, pref) = cmd {
+                assert_eq!(&*id, "music");
+                settle(&prefs);
+                return pref;
+            }
+        }
+    };
+    shot(&prefs, "plugin-width");
+    click(&prefs, 1030., 182.);
+    shot(&prefs, "plugin-width-choices");
+    keypress(&prefs, "down");
+    keypress(&prefs, "down");
+    keypress(&prefs, "enter");
+    assert_eq!(
+        next("稳定宽度"),
+        Some(CompactOverride {
+            mode: CompactMode::Stable,
+            width: 320
+        })
+    );
+    shot(&prefs, "plugin-width-stable");
+    let movement = |x| {
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: point(px(x), px(248.)),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        })
+    };
+    mouse(&prefs, [down(873., 248.), movement(895.)]);
+    mouse(&prefs, [movement(930.), up(930., 248.)]);
+    let changed = next("拖动宽度滑块").unwrap();
+    assert_eq!(changed.mode, CompactMode::Stable);
+    assert!(changed.width > 320);
+    click(&prefs, 1030., 182.);
+    keypress(&prefs, "down");
+    keypress(&prefs, "enter");
+    assert_eq!(
+        next("固定宽度"),
+        Some(CompactOverride {
+            mode: CompactMode::Fixed,
+            ..changed
+        })
+    );
+    click(&prefs, 1030., 182.);
+    for _ in 0..3 {
+        keypress(&prefs, "up");
+    }
+    keypress(&prefs, "enter");
+    assert_eq!(next("跟随插件"), None);
+    assert!(drive(&prefs, |p, _, _| p
+        .detail
+        .as_ref()
+        .unwrap()
+        .width_slider
+        .is_none()));
+    click(&prefs, 1030., 182.);
+    keypress(&prefs, "down");
+    keypress(&prefs, "enter");
+    assert_eq!(
+        next("自动宽度"),
+        Some(CompactOverride {
+            mode: CompactMode::Auto,
+            width: 320
+        })
+    );
+    compact_dark(&prefs);
+    shot(&prefs, "plugin-width-compact-dark");
+    prefs.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "私有桌面检查插件内嵌预览随用户宽度重排"]
+fn compact_width_inline_preview() {
+    use island_core::activity::{CompactMode, CompactOverride};
+    let (prefs, _rx) = window(Target::Settings("clock".into()));
+    let widths = || drive(&prefs, |p, _, _| p.previews.visible_widths());
+    assert_eq!(widths(), [None]);
+    for pref in [
+        Some(CompactOverride {
+            mode: CompactMode::Fixed,
+            width: 420,
+        }),
+        None,
+    ] {
+        receipt(&prefs, move |p, cx| {
+            p.post(Command::CompactWidth("clock".into(), pref), cx)
+        });
+        assert_eq!(widths(), [pref]);
+        if pref.is_some() {
+            shot(&prefs, "plugin-width-fixed-preview");
+        }
+    }
+    prefs.shutdown().unwrap();
 }
 
 #[test]
@@ -689,7 +799,7 @@ fn plugins() {
     assert!(
         matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Command::Select(Some(id))) if &*id == "clock")
     );
-    click(&prefs, 952., 610.);
+    click(&prefs, 952., 610. + WIDTH_CARD);
     keypress(&prefs, "up");
     assert!(matches!(
         rx.recv_timeout(Duration::from_secs(2)),
@@ -1128,7 +1238,7 @@ fn discover_open() {
         );
         if drawer {
             shot(&prefs, "discover-settings");
-            click(&prefs, 1032., 180.);
+            click(&prefs, 1032., 180. + WIDTH_CARD);
             assert!(matches!(
                 rx.recv_timeout(Duration::from_secs(2)),
                 Ok(Command::Setting { plugin, key, value: Some(SettingValue::Bool(false)) })
@@ -1894,11 +2004,12 @@ fn slow_plugin() {
     };
     // 队列满时按住滑条关窗，终值须保留到松手并只提交一次。
     let hold = fill();
-    mouse(&prefs, [down(844., 608.)]);
+    const TRACK_Y: f32 = 608. + WIDTH_CARD;
+    mouse(&prefs, [down(844., TRACK_Y)]);
     let refused = drive(&prefs, |p, w, cx| !p.should_close(w, cx));
     drain(hold);
     assert!(refused);
-    mouse(&prefs, [up(844., 608.)]);
+    mouse(&prefs, [up(844., TRACK_Y)]);
     assert!(
         matches!(next(), Ok(Command::Setting { value: Some(SettingValue::Integer(v)), .. }) if v > 25)
     );
@@ -1906,12 +2017,12 @@ fn slow_plugin() {
     // 已受理的值即使中间经历队列满和回执，拖回原位松手也不能再写一次。
     let drag = |x| {
         PlatformInput::MouseMove(gpui::MouseMoveEvent {
-            position: point(px(x), px(608.)),
+            position: point(px(x), px(TRACK_Y)),
             pressed_button: Some(MouseButton::Left),
             ..Default::default()
         })
     };
-    mouse(&prefs, [down(780., 608.)]);
+    mouse(&prefs, [down(780., TRACK_Y)]);
     assert!(
         matches!(next(), Ok(Command::Setting { value: Some(SettingValue::Integer(v)), .. }) if v < 25)
     );
@@ -1921,13 +2032,13 @@ fn slow_plugin() {
     mouse(&prefs, [drag(780.)]);
     drain(hold);
     assert!(refused);
-    mouse(&prefs, [up(780., 608.)]);
+    mouse(&prefs, [up(780., TRACK_Y)]);
     drive(&prefs, |p, _, cx| p.send(Command::Resume, cx));
     assert!(matches!(next(), Ok(Command::Resume)));
     // 编辑框未失焦时点停用，最后一个输入必须先由插件消费。
-    click(&prefs, 1036., 501.);
+    click(&prefs, 1036., 501. + WIDTH_CARD);
     shot(&prefs, "plugin-edit");
-    click(&prefs, 416., 546.);
+    click(&prefs, 416., 546. + WIDTH_CARD);
     type_input(&prefs, "计划");
     let hold = fill();
     let retained = drive(&prefs, |p, w, cx| {

@@ -1,5 +1,5 @@
 use island_core::{
-    activity::{ActivityViews, ExpandedSize, ExpandedViews},
+    activity::{ActivityViews, CompactWidth, ExpandedSize, ExpandedViews},
     layout::{
         CompactKind::{Segment, Single},
         Identity, Layout, Monospace, NodeId, Paint, Primitive, Slot, TextMeasurer, compact,
@@ -284,6 +284,86 @@ fn compact_caps_slots_and_uses_the_single_or_shared_spacing_budget() {
         compact(&views, 800., Single, None, &Monospace).size.width,
         168.
     );
+}
+
+#[test]
+fn narrow_compact_width_reserves_room_for_both_slots() {
+    use island_core::activity::{CompactMode, CompactOverride};
+    for mode in [
+        None,
+        Some(CompactMode::Auto),
+        Some(CompactMode::Stable),
+        Some(CompactMode::Fixed),
+    ] {
+        let views = ActivityViews {
+            compact_leading: Some(View::symbol("Music")),
+            compact_trailing: Some(View::text("Details", TextStyle::Label)),
+            compact_width: CompactWidth::Auto(f32::from(CompactOverride::MIN)),
+            compact_override: mode.map(|mode| CompactOverride {
+                mode,
+                width: CompactOverride::MIN,
+            }),
+            ..Default::default()
+        };
+        for kind in [
+            Single,
+            Segment {
+                first: false,
+                last: true,
+            },
+        ] {
+            let layout = compact(&views, 800., kind, None, &Monospace);
+            assert_eq!(layout.size.width, f32::from(CompactOverride::MIN));
+            let icon = slot(&layout, Slot::CompactLeading).rect;
+            let label = slot(&layout, Slot::CompactTrailing).rect;
+            assert!(icon.width > 0. && label.width > 0. && icon.right() <= label.x);
+            assert!(icon.x >= 0. && label.right() <= layout.size.width);
+        }
+    }
+}
+
+#[test]
+fn compact_max_width_is_an_outer_ceiling_and_only_content_can_request_extra_room() {
+    let segment = Segment {
+        first: true,
+        last: false,
+    };
+    let group = |v: &ActivityViews| compact(v, 900., segment, None, &Monospace);
+    let mut v = ActivityViews {
+        compact_leading: Some(canvas(20., 20.)),
+        compact_trailing: Some(canvas(260., 18.)),
+        ..Default::default()
+    };
+    assert_eq!(group(&v).size.width, 174.);
+    v.compact_width = CompactWidth::Auto(320.);
+    let long = group(&v);
+    assert_eq!(long.size.width, 302.);
+    assert_eq!(slot(&long, Slot::CompactTrailing).rect.width, 260.);
+    v.compact_trailing = Some(canvas(52., 18.));
+    assert_eq!(group(&v).size.width, 94.);
+    v.compact_trailing = Some(canvas(500., 18.));
+    let clipped = group(&v);
+    assert_eq!(clipped.size.width, 320.);
+    assert_eq!(slot(&clipped, Slot::CompactTrailing).rect.width, 278.);
+    v.compact_leading = None;
+    v.compact_width = CompactWidth::Auto(440.);
+    assert_eq!(compact(&v, 800., Single, None, &Monospace).size.width, 440.);
+    assert_eq!(compact(&v, 184., Single, None, &Monospace).size.width, 184.);
+    v.compact_trailing = Some(View::hstack(6., vec![canvas(40., 16.), View::spacer(0.)]));
+    assert_eq!(group(&v).size.width, 148.);
+    v.compact_trailing = Some(View::progress(0.5, None));
+    assert_eq!(group(&v).size.width, 148.);
+    v.compact_width = CompactWidth::Fixed(240.);
+    let fixed = group(&v);
+    assert_eq!(fixed.size.width, 240.);
+    assert_eq!(slot(&fixed, Slot::CompactTrailing).rect.width, 224.);
+    v.compact_trailing = Some(canvas(60., 16.));
+    let fixed = group(&v);
+    assert_eq!(slot(&fixed, Slot::CompactTrailing).rect.x, 90.);
+    v.compact_width = CompactWidth::Fixed(1.);
+    assert_eq!(group(&v).size.width, 26.);
+    assert_eq!(compact(&v, 500., Single, None, &Monospace).size.width, 34.);
+    assert_eq!(compact(&v, 22., Single, None, &Monospace).size.width, 22.);
 }
 
 #[test]

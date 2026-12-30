@@ -236,6 +236,102 @@ fn activity_hold_is_a_strict_view_flag_and_bad_updates_are_atomic() {
 }
 
 #[test]
+fn compact_width_example_publishes_both_slots_and_keeps_a_separate_width_key() {
+    use island_core::activity::CompactWidth;
+    let example = include_str!("../../../../docs/plugin-api/views/index.md")
+        .split_once("#### 单元最大宽度与稳定宽度")
+        .unwrap()
+        .1
+        .split_once("```lua")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let fixture = Fixture::new();
+    fixture.plugin("readout", example);
+    let response = activity(&fixture.start());
+    assert!(response.views.compact_leading.is_some());
+    assert!(response.views.compact_trailing.is_some());
+    assert!(matches!(response.views.compact_width,
+        CompactWidth::Stable { max: Some(320.), key: Some(key) }
+        if &*key == "a" && response.views.compact_generation != 0));
+}
+
+#[test]
+fn compact_width_validates_atomically_and_stability_ends_with_the_key_or_publication() {
+    use island_core::scene::{Anchor, BlobId};
+    let f = Fixture::new();
+    f.plugin(
+        "readout",
+        r#"
+        local ui, act, build = island.ui
+        local function advance()
+            local step = act.state.step
+            if step == 1 then
+                for _, bad in ipairs {
+                    {max_width=0}, {max_width=-1}, {max_width=0/0}, {max_width=math.huge},
+                    {max_width=1e-60}, {max_width=1e60}, {max_width="240"},
+                    {width_mode="fixed"}, {width_mode="wrong"}, {width_mode=true},
+                    {width_key="a"}, {width_mode="stable", width_key=""},
+                    {width_mode="stable", width_key=12},
+                } do
+                    assert(not pcall(act.set, act, {bad=bad}))
+                    assert(act.state.bad == nil)
+                end
+            end
+            if step == 4 then
+                act:finish()
+                act = island.activity {state={step=5}, view=build}
+            else
+                act:set {step=step+1}
+            end
+        end
+        build = function(s)
+            local mode = ({"stable","stable","stable","stable","stable","fixed","auto"})[s.step]
+            local text = (s.step == 1 or s.step == 4) and string.rep("x", 50) or "abc"
+            local opts = s.bad or {max_width=360.5, width_mode=mode,
+                width_key=mode=="stable" and (s.step<=2 and "a" or "b") or nil}
+            opts.leading = ui.text(text)
+            return {compact=opts, expanded={center=ui.button(ui.text("next"), advance)}}
+        end
+        act = island.activity {state={step=1}, view=build}
+    "#,
+    );
+    let host = f.start();
+    let mut stage = test_stage(true);
+    let mut now = Duration::ZERO;
+    for (step, expected) in [360.5, 360.5, 61.5, 360.5, 61.5, 360.5, 61.5]
+        .into_iter()
+        .enumerate()
+    {
+        let snapshot = loop {
+            match next(&host) {
+                HostCommand::Upsert(a) => break a,
+                // 模拟 End 与随后同 ID 的 Upsert 合并。
+                HostCommand::End(_) if step == 4 => continue,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let click = button(Owner::Activity(snapshot.id.clone()), &snapshot.views, 0);
+        stage.handle(Input::Command(HostCommand::Upsert(snapshot)), now);
+        settle_stage(&mut stage, &mut now);
+        let segment = stage
+            .segments(&BlobId::Anchor(Anchor::Dock))
+            .next()
+            .unwrap();
+        assert!(
+            (segment.rect.width - expected).abs() < 0.01,
+            "step {step}: {:?}",
+            segment.rect
+        );
+        if step < 6 {
+            assert!(host.route(click));
+        }
+    }
+}
+
+#[test]
 fn custom_slot_sizes_validate_before_replacing_state_and_actions() {
     use island_core::{activity::ExpandedSize, view::Size};
 

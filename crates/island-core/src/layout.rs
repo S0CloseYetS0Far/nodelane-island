@@ -2,7 +2,7 @@
 mod ink;
 
 use crate::{
-    activity::{ActivityViews, ExpandedSize, Extent, Presentation, TransientRoot},
+    activity::{ActivityViews, CompactMode, ExpandedSize, Extent, Presentation, TransientRoot},
     geometry::{Contour, MIN_COMPACT, Point},
     theme::{
         CapsuleMetrics, ExpandedMetrics, LayoutMetrics, Theme,
@@ -544,6 +544,8 @@ pub struct Layout {
     pub size: Size,
     pub radius: f32,
     pub primitives: Vec<Primitive>,
+    /// 横排单元超出原有内容预算的宽度。先回收这部分，再判断是否需要精简。
+    pub(crate) compact_extra: f32,
     pub(crate) pager: Option<Arc<PagerLayout>>,
     // 只记录实际排入 Slot 的 Key，避免在锚点上省略被裁掉的目标。
     keys: HashSet<Key>,
@@ -639,6 +641,32 @@ enum Split {
     Minimum(f32),
     Priority { level: f32, keep: f32 },
 }
+
+/// 栈内弹性项和同舱 Compact 共用余量。需求小的项先取够，其余项均分剩余空间。
+/// 返回每项可取的上限。无上限的常规栈不分配临时空间。
+pub(crate) fn fair_share(requests: impl Iterator<Item = f32>, mut room: f32) -> f32 {
+    let mut count = 0;
+    let mut caps = Vec::new();
+    for cap in requests.filter(|&cap| cap > 0.) {
+        count += 1;
+        if cap < room {
+            caps.push(cap);
+        }
+    }
+    if count == 0 {
+        return 0.;
+    }
+    caps.sort_unstable_by(f32::total_cmp);
+    for cap in caps {
+        if count == 1 || cap >= room / count as f32 {
+            break;
+        }
+        room -= cap;
+        count -= 1;
+    }
+    room / count as f32
+}
+
 impl StackSpace {
     fn new(children: &[Node<'_>], axis: Axis, length: f32, spacing: f32) -> Self {
         let gaps = children.len().saturating_sub(1) as f32;
@@ -656,7 +684,10 @@ impl StackSpace {
         let split = if minimum >= room && minimum > 0. {
             Split::Minimum(room / minimum)
         } else if ideal <= room {
-            Split::Grow(Self::extra(children, axis, room - ideal))
+            let requests = children
+                .iter()
+                .map(|c| axis.main(c.max) - axis.main(c.size));
+            Split::Grow(fair_share(requests, room - ideal))
         } else if minimum == 0. && children.iter().all(|c| c.view.common.layout_priority == 0.) {
             // 无布局提示时保留原有乘除顺序，避免分数 DIP 的舍入差异。
             Split::Scale(room / ideal)
@@ -664,29 +695,6 @@ impl StackSpace {
             Self::compress(children, axis, room - minimum)
         };
         Self { axis, gap, split }
-    }
-
-    fn extra(children: &[Node<'_>], axis: Axis, mut room: f32) -> f32 {
-        let mut count = children.iter().filter(|c| c.flex(axis)).count();
-        if count == 0 {
-            return 0.;
-        }
-        // 到顶的弹性项退出均分，余量再分给其余项。无上限的常规栈不分配临时空间。
-        let mut caps: Vec<_> = children
-            .iter()
-            .filter(|c| c.flex(axis))
-            .map(|c| axis.main(c.max) - axis.main(c.size))
-            .filter(|&cap| cap < room)
-            .collect();
-        caps.sort_unstable_by(f32::total_cmp);
-        for cap in caps {
-            if count == 1 || cap >= room / count as f32 {
-                break;
-            }
-            room -= cap;
-            count -= 1;
-        }
-        room / count as f32
     }
 
     fn compress(children: &[Node<'_>], axis: Axis, mut room: f32) -> Split {
@@ -901,6 +909,8 @@ struct Measure<'a> {
     grid: Option<GridLayout>,
     tier: Option<ExpandedSize>,
     in_button: bool,
+    widen_text: bool,
+    widened_text: bool,
     seen: HashSet<Key>,
     omit: Option<&'a HashSet<Key>>,
 }
@@ -914,6 +924,8 @@ impl<'a> Measure<'a> {
             grid: None,
             tier,
             in_button: false,
+            widen_text: false,
+            widened_text: false,
             seen: HashSet::new(),
             omit: expanded.map(|l| &l.keys),
         }
@@ -1023,8 +1035,21 @@ impl<'a> Measure<'a> {
             },
         };
         let p = view.common.padding;
-        let frame = view.common.frame;
-        let width = view.common.content_limit(Size::new(width, f32::MAX)).width;
+        let mut frame = view.common.frame;
+        // 用户覆盖只放宽自然尺寸文字。固定列、控件、隐藏文字和外层容器仍遵循原约束。
+        let width = if self.widen_text
+            && !self.in_button
+            && matches!(view.kind, ViewKind::Text(_))
+            && matches!(frame.width, Width::Intrinsic | Width::Fit)
+            && frame.max.width > p.left.max(0.) + p.right.max(0.)
+            && frame.max.width < width
+        {
+            self.widened_text = true;
+            frame.max.width = f32::MAX;
+            (width - p.left.max(0.) - p.right.max(0.)).max(0.)
+        } else {
+            view.common.content_limit(Size::new(width, f32::MAX)).width
+        };
         let mut children = Vec::new();
         let mut flex_x = false;
         let mut flex_y = false;
@@ -1962,6 +1987,7 @@ pub fn compact(
     compact_with_metrics(
         views,
         max_width,
+        0.,
         kind,
         anchor,
         Context::standalone(text),
@@ -1972,14 +1998,24 @@ pub fn compact(
 pub(crate) fn compact_with_metrics(
     views: &ActivityViews,
     max_width: f32,
+    retained: f32,
     kind: CompactKind,
     anchor: Option<&Layout>,
     context: Context<'_>,
     c: &CapsuleMetrics,
 ) -> Layout {
     let mut m = Measure::new(context, None, anchor);
-    let max_width = max_width.max(0.);
-    let limit = c.slot_max_width.min(max_width);
+    m.widen_text = views.compact_override.is_some();
+    let mode = views.compact_mode();
+    let ceiling = views.compact_max_width().map(|w| {
+        w.max(match kind {
+            CompactKind::Single => c.compact_height,
+            CompactKind::Segment { .. } => c.segment_min_width,
+        })
+    });
+    let max_width = max_width.max(0.).min(ceiling.unwrap_or(f32::MAX));
+    let normal = c.slot_max_width.min(max_width);
+    let limit = if ceiling.is_some() { max_width } else { normal };
     let leading = m.root(views.compact_leading.as_ref(), Slot::CompactLeading, limit);
     let trailing = m.root(
         views.compact_trailing.as_ref(),
@@ -1991,9 +2027,13 @@ pub(crate) fn compact_with_metrics(
         && leading.as_ref().or(trailing.as_ref()).is_some_and(|n| {
             n.view.common.frame.width == Width::Fit && n.max.width > 0. && n.max.height > 0.
         });
-    let slot_width = |n: Option<&Node<'_>>| n.map_or(0., |n| n.max.width.min(limit));
-    let lw = slot_width(leading.as_ref());
-    let rw = slot_width(trailing.as_ref());
+    // 弹性子项的 max 只代表能接收的余量。超出主题预算的请求只取实测尺寸，
+    // 避免进度条、fill 或带 spacer 的栈独自把单元撑到插件上限。
+    let slot_width = |n: Option<&Node<'_>>| {
+        n.map_or(0., |n| n.max.width.min(normal).max(n.size.width.min(limit)))
+    };
+    let mut lw = slot_width(leading.as_ref());
+    let mut rw = slot_width(trailing.as_ref());
     let left = leading
         .as_ref()
         .or(trailing.as_ref())
@@ -2005,7 +2045,7 @@ pub(crate) fn compact_with_metrics(
     let (left, right, gap, min, max, height, y) = match kind {
         CompactKind::Single => {
             let height = c.compact_height;
-            let min = if anchor.is_some() || fit {
+            let min = if anchor.is_some() || fit || ceiling.is_some() {
                 height
             } else if leading.is_none() && trailing.is_none() {
                 c.compact_empty_width
@@ -2017,7 +2057,11 @@ pub(crate) fn compact_with_metrics(
                 c.compact_padding_x.unwrap_or(right),
                 c.compact_gap,
                 min,
-                max_width.min(c.compact_max_width),
+                if ceiling.is_some() {
+                    max_width
+                } else {
+                    max_width.min(c.compact_max_width)
+                },
                 height,
                 c.compact_padding_y,
             )
@@ -2039,23 +2083,68 @@ pub(crate) fn compact_with_metrics(
     } else {
         0.
     };
-    let width = if leading.is_none() && trailing.is_none() {
+    let empty = leading.is_none() && trailing.is_none();
+    let natural = if empty {
         // 空槽没有光学边距，主题可以将空胶囊收窄到两侧内边距之和以下。
         min.min(max)
     } else {
         (left + lw + gap + rw + right).max(min).min(max)
     };
+    let width = if anchor.is_none() && mode == Some(CompactMode::Fixed) {
+        max
+    } else {
+        natural.max(retained).min(max)
+    };
+    // 截断可能少用半个字宽。仅当同舱内容超出默认预算时，按原 Slot 上限重测，
+    // 不能用上限替代实测值，否则刚好排满的邻居可能被额外精简。
+    let base = if matches!(kind, CompactKind::Segment { .. })
+        && anchor.is_none()
+        && (m.widened_text || lw > normal || rw > normal)
+    {
+        let mut original = Measure::new(context, None, None);
+        let mut measure = |node: &Option<Node<'_>>, slot| {
+            original
+                .root(node.as_ref().map(|n| n.view), slot, normal)
+                .map_or(0., |n| n.max.width.min(normal))
+        };
+        let l = measure(&leading, Slot::CompactLeading);
+        let r = measure(&trailing, Slot::CompactTrailing);
+        (left + l + gap + r + right).max(min).min(max)
+    } else {
+        natural
+    };
+    let content_height = (height - 2. * y).max(0.);
+    // 显式窄上限按比例收紧光学间距，避免两侧留白和间距占完整个单元。
+    let spacing = left + gap + right;
+    let (left, right, gap) = if ceiling.is_some() && spacing > 0. {
+        let content = lw.min(content_height) + rw.min(content_height);
+        let reserve = (2. * c.segment_inset).min(width * 0.5);
+        let scale = ((width - content).max(reserve) / spacing).min(1.);
+        (left * scale, right * scale, gap * scale)
+    } else {
+        (left, right, gap)
+    };
     let room = (width - left - gap - right).max(0.);
-    // 遇到胶囊或单元的宽度下限，只平分多出的空白，保留两端各自的光学边距。
-    let inset = if fit {
+    if ceiling.is_some() && room > lw + rw {
+        let extra = room - lw - rw;
+        let spare = |n: Option<&Node<'_>>, w: f32| n.map_or(0., |n| (n.max.width - w).max(0.));
+        let l = spare(leading.as_ref(), lw);
+        let r = spare(trailing.as_ref(), rw);
+        lw += l.min(extra - r.min(extra * 0.5));
+        rw += r.min(extra - l.min(extra * 0.5));
+    }
+    // 稳定模式把短内容作为一组居中，避免标题远离自己的图标。保留两端的光学边距。
+    let center = mode == Some(CompactMode::Stable)
+        || mode.is_some() && (leading.is_none() || trailing.is_none());
+    let inset = if fit || center {
         (room - lw - rw).max(0.) * 0.5
     } else {
         0.
     };
     let slot_w = |w: f32, other: f32| w.min((room - other.min(room * 0.5)).max(0.));
     let mut out = blank(Size::new(width, height), height.min(width) * 0.5);
+    out.compact_extra = (width - base).max(0.);
     out.capsule_background(views.background.as_ref(), context);
-    let content_height = (height - 2. * y).max(0.);
     let tw = slot_w(rw, lw);
     m.slot(
         leading,

@@ -137,6 +137,7 @@ fn activity_channel(spec: &Table) -> Result<Arc<str>> {
 
 #[derive(Clone)]
 struct Activity {
+    generation: u64,
     icon: Option<island_core::view::View>,
     // view 可重入 set。各层状态副本共享当前文档，按实际发布顺序续接代次。
     editor: Rc<Cell<Option<(Key, u64)>>>,
@@ -154,6 +155,7 @@ impl Activity {
             None => lua.create_table()?,
         };
         Ok(Self {
+            generation: next_revision(),
             editor: Rc::default(),
             icon: lua
                 .app_data_ref::<island_core::view::View>()
@@ -175,7 +177,8 @@ impl Activity {
                 let table = view.call(&self.state)?;
                 let active = ui::flag(&table, "active")?.unwrap_or(false);
                 let prevent_auto_hide = ui::flag(&table, "prevent_auto_hide")?.unwrap_or(false);
-                let (views, actions) = ui::views(table)?;
+                let (mut views, actions) = ui::views(table)?;
+                views.compact_generation = self.generation;
                 (active, prevent_auto_hide, views, actions)
             }
             None => Default::default(),

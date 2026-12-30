@@ -1,8 +1,9 @@
 use island_core::{
     MinimalThreshold, Stage,
     activity::{
-        ActivityId, ActivitySnapshot, ActivityViews, ChannelPolicy, DetachedGroup, ExpandedViews,
-        HostCommand, Placement, Presentation, Residency,
+        ActivityId, ActivitySnapshot, ActivityViews, ChannelPolicy, CompactMode, CompactOverride,
+        CompactWidth, DetachedGroup, ExpandedViews, HostCommand, Placement, Presentation,
+        Residency,
     },
     arbiter::{Owner, PluginPolicy},
     geometry::{Point, Viewport},
@@ -141,6 +142,318 @@ impl Host {
         });
         surface.expect("the pointed Dock has one hover surface")
     }
+}
+
+#[test]
+fn user_compact_width_is_live_per_plugin_and_reset_restores_the_declaration() {
+    let mut h = Host::new(1600.);
+    let configure = |h: &mut Host, pref| {
+        h.input(Input::Configure(
+            id(2).plugin,
+            PluginPolicy {
+                compact_width: pref,
+                ..Default::default()
+            },
+        ));
+        h.settle();
+        h.member(2).rect.width
+    };
+    h.publish(1, 42.);
+    let short = |generation| ActivityViews {
+        compact_leading: Some(swatch(30.)),
+        compact_generation: generation,
+        ..Default::default()
+    };
+    let legacy = |generation| {
+        let mut text = View::text("A caption longer than the old limit", TextStyle::Label);
+        text.common.frame.max.width = 102.;
+        ActivityViews {
+            compact_leading: Some(text),
+            compact_generation: generation,
+            ..Default::default()
+        }
+    };
+    let pref = |mode, width| Some(CompactOverride { mode, width });
+    h.publish_views(2, legacy(1));
+    h.settle();
+    let old_width = h.member(2).rect.width;
+    assert!(old_width < 120.);
+    close(configure(&mut h, pref(CompactMode::Auto, 260)), 260.);
+    close(h.member(1).rect.width, 58.);
+    close(configure(&mut h, None), old_width);
+    close(configure(&mut h, pref(CompactMode::Stable, 300)), 300.);
+    h.publish_views(2, short(1));
+    h.settle();
+    close(h.member(2).rect.width, 300.);
+    // 其他偏好触发同策略的重扫不会打断保宽；同 ID 的新发布会。
+    close(configure(&mut h, pref(CompactMode::Stable, 300)), 300.);
+    close(configure(&mut h, pref(CompactMode::Stable, 500)), 300.);
+    close(configure(&mut h, pref(CompactMode::Stable, 180)), 180.);
+    close(configure(&mut h, pref(CompactMode::Stable, 300)), 300.);
+    h.publish_views(2, short(2));
+    h.settle();
+    close(h.member(2).rect.width, 46.);
+    close(configure(&mut h, pref(CompactMode::Fixed, 405)), 405.);
+    h.publish_views(
+        2,
+        ActivityViews {
+            compact_width: CompactWidth::Fixed(90.),
+            ..short(2)
+        },
+    );
+    h.settle();
+    close(h.member(2).rect.width, 405.);
+    close(configure(&mut h, pref(CompactMode::Auto, 500)), 46.);
+    close(configure(&mut h, None), 90.);
+}
+
+#[test]
+fn user_compact_width_keeps_fixed_text_and_honors_the_plugins_stability_key() {
+    let mut h = Host::new(1600.);
+    h.input(Input::Configure(
+        id(2).plugin,
+        PluginPolicy {
+            compact_width: Some(CompactOverride {
+                mode: CompactMode::Stable,
+                width: 460,
+            }),
+            ..Default::default()
+        },
+    ));
+    let mut publish = |key: &str, fixed| {
+        let mut text = View::text(
+            "A deliberately long caption to measure a large width",
+            TextStyle::Label,
+        );
+        if fixed {
+            text.common.frame.width = Width::Fixed(60.);
+        }
+        h.publish_views(
+            2,
+            ActivityViews {
+                compact_width: CompactWidth::Stable {
+                    max: Some(210.),
+                    key: Some(key.into()),
+                },
+                compact_leading: Some(text),
+                ..Default::default()
+            },
+        );
+        h.settle();
+        h.member(2).rect.width
+    };
+    close(publish("one", false), 460.);
+    close(publish("one", true), 460.);
+    close(publish("two", true), 84.);
+}
+
+#[test]
+fn stable_width_follows_one_publication_and_key_and_returns_after_squeezing() {
+    let mut h = Host::new(1280.);
+    let publish = |h: &mut Host, width, key: &str, generation| {
+        h.publish_views(
+            2,
+            ActivityViews {
+                compact_leading: Some(swatch(width)),
+                compact_width: CompactWidth::Stable {
+                    max: Some(420.),
+                    key: Some(key.into()),
+                },
+                compact_generation: generation,
+                ..Default::default()
+            },
+        );
+        h.settle();
+        h.member(2).rect.width
+    };
+    close(publish(&mut h, 400., "a", 1), 420.);
+    close(publish(&mut h, 20., "a", 1), 420.);
+    h.publish_views(
+        2,
+        ActivityViews {
+            compact_width: CompactWidth::Stable {
+                max: Some(420.),
+                key: Some("a".into()),
+            },
+            compact_generation: 1,
+            ..Default::default()
+        },
+    );
+    h.settle();
+    close(h.member(2).rect.width, 420.);
+    h.input(Input::Viewport(viewport(500.)));
+    h.settle();
+    close(h.dock().width, 320.);
+    h.input(Input::Viewport(viewport(1280.)));
+    h.settle();
+    close(h.dock().width, 420.);
+    close(publish(&mut h, 40., "b", 1), 64.);
+    close(publish(&mut h, 200., "b", 1), 224.);
+    close(publish(&mut h, 50., "b", 2), 74.);
+    h.input(Input::Reload(id(2).plugin));
+    close(publish(&mut h, 30., "b", 2), 54.);
+    h.input(Input::Command(HostCommand::End(id(2))));
+    close(publish(&mut h, 20., "b", 2), 44.);
+    h.publish(1, 90.);
+    close(publish(&mut h, 300., "b", 2), 316.);
+    let neighbor = h.member(1).rect;
+    close(publish(&mut h, 20., "b", 2), 316.);
+    assert_eq!(h.member(1).rect, neighbor);
+    h.input(Input::MinimalThreshold(
+        MinimalThreshold::fixed(25).unwrap(),
+    ));
+    h.settle();
+    assert_eq!(h.kinds(), [SegmentKind::Compact; 2]);
+    close(h.member(2).rect.width, 320. - 12. - 106.);
+    h.input(Input::MinimalThreshold(MinimalThreshold::default()));
+    h.settle();
+    close(h.member(2).rect.width, 316.);
+    h.publish(2, 20.);
+    h.settle();
+    close(h.member(2).rect.width, 36.);
+}
+
+#[test]
+fn compact_preview_can_grow_beyond_the_theme_and_vertical_keeps_its_width() {
+    use island_core::{
+        prefs::PreviewResponse,
+        stage::preview::{self, Mode},
+    };
+    let mut sample = PreviewResponse {
+        views: ActivityViews {
+            compact_leading: Some(swatch(500.)),
+            compact_vertical: Some(swatch(20.)),
+            compact_width: CompactWidth::Auto(460.),
+            ..Default::default()
+        },
+        accent: None,
+    };
+    for (mode, expected) in [
+        (Mode::Standard(Presentation::Compact), 460.),
+        (Mode::Vertical, 34.),
+    ] {
+        let stage = preview::settled(&sample, mode, None, Monospace).unwrap();
+        close(stage.frame().blobs[0].contour.rect().width, expected);
+    }
+    sample.views.compact_override = Some(CompactOverride {
+        mode: CompactMode::Fixed,
+        width: 760,
+    });
+    for (mode, expected) in [
+        (Mode::Standard(Presentation::Compact), 760.),
+        (Mode::Vertical, 34.),
+    ] {
+        let stage = preview::settled(&sample, mode, None, Monospace).unwrap();
+        close(stage.frame().blobs[0].contour.rect().width, expected);
+    }
+}
+
+#[test]
+fn stable_width_keeps_the_larger_inset_when_the_same_end_returns() {
+    let mut h = Host::new(1280.);
+    h.publish(1, 30.);
+    h.publish_views(
+        2,
+        ActivityViews {
+            compact_leading: Some(View::ring(0.5, None)),
+            compact_width: CompactWidth::Stable {
+                max: None,
+                key: None,
+            },
+            compact_generation: 1,
+            ..Default::default()
+        },
+    );
+    h.settle();
+    close(h.member(2).rect.width, 32.);
+    h.publish(3, 30.);
+    h.settle();
+    close(h.member(2).rect.width, 38.);
+    h.input(Input::Command(HostCommand::End(id(3))));
+    h.settle();
+    close(h.member(2).rect.width, 38.);
+}
+
+#[test]
+fn fractional_compact_shares_do_not_trigger_minimal_or_overflow() {
+    // 七个单元的常规占用为 1068，只有 4 DIP 可分。分开累加总宽和增量再相减会放大误差。
+    for (count, limit, request) in [(3, 786., 400.), (7, 1072., 512.4)] {
+        for minimal in [false, true] {
+            let mut h = Host::new(limit + 288.);
+            for rank in 1..=count {
+                h.publish_views(
+                    rank,
+                    ActivityViews {
+                        compact_leading: Some(swatch(600.)),
+                        compact_width: CompactWidth::Auto(request),
+                        minimal: minimal.then(|| View::ring(0.4, None)),
+                        ..Default::default()
+                    },
+                );
+            }
+            h.settle();
+            assert_eq!(h.kinds(), vec![SegmentKind::Compact; count as usize]);
+            close(h.dock().width, limit);
+        }
+    }
+}
+
+#[test]
+fn wider_text_never_displaces_a_neighbor_that_fit_with_theme_measurement() {
+    // 等宽测量每个字符 12.5 DIP，默认 Slot 正好能排 10 个字符，实际用宽 125。
+    let mut h = Host::new(365.);
+    h.publish(1, 132.);
+    let label = View::text("a long label with many characters", TextStyle::Label);
+    for policy in [CompactWidth::Theme, CompactWidth::Auto(360.)] {
+        h.publish_views(
+            2,
+            ActivityViews {
+                compact_leading: Some(label.clone()),
+                compact_width: policy,
+                ..Default::default()
+            },
+        );
+        h.settle();
+        assert_eq!(h.kinds(), [SegmentKind::Compact; 2]);
+    }
+}
+
+#[test]
+fn compact_width_reclaims_extra_before_minimal_and_shares_only_as_much_as_needed() {
+    // 三个普通单元共 3 × 148 + 16 = 460，余 120。第一个只需 20，余下两个各得 50。
+    let mut h = Host::new(868.);
+    for (rank, width) in [(3, 168.), (2, 300.), (1, 400.)] {
+        h.publish_views(
+            rank,
+            ActivityViews {
+                compact_leading: Some(swatch(400.)),
+                compact_width: if rank == 2 {
+                    CompactWidth::Fixed(width)
+                } else {
+                    CompactWidth::Auto(width)
+                },
+                minimal: Some(View::ring(0.4, None)),
+                ..Default::default()
+            },
+        );
+    }
+    h.settle();
+    close(h.dock().width, 580.);
+    close(h.member(3).rect.width, 168.);
+    close(h.member(2).rect.width, 198.);
+    close(h.member(1).rect.width, 198.);
+    h.input(Input::Viewport(viewport(748.)));
+    h.settle();
+    assert_eq!(h.kinds(), [SegmentKind::Compact; 3]);
+    close(h.dock().width, 460.);
+    h.input(Input::Viewport(viewport(747.)));
+    h.settle();
+    assert_eq!(h.member(1).kind, SegmentKind::Minimal);
+    close(h.member(2).rect.width, 148.);
+    h.input(Input::Viewport(viewport(1920.)));
+    h.settle();
+    close(h.member(2).rect.width, 300.);
+    close(h.member(1).rect.width, 400.);
 }
 
 #[test]

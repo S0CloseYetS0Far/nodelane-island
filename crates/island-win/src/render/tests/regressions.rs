@@ -16,6 +16,115 @@ fn blank_anchor() -> ActivityViews {
 }
 
 #[test]
+fn user_compact_width_can_expand_a_legacy_text_limit_and_restore_it() -> Result<()> {
+    use island_core::{
+        activity::{CompactMode, CompactOverride},
+        arbiter::PluginPolicy,
+    };
+    let mut d = Desktop::new(2., false)?;
+    let publish = |d: &mut Desktop, text| {
+        let mut label = View::text(text, TextStyle::Title);
+        label.common.frame.min.width = 34.;
+        label.common.frame.max.width = 102.;
+        d.activity(
+            "caption",
+            60,
+            ActivityViews {
+                compact_leading: Some(View::hstack(6., vec![View::symbol("Music"), label])),
+                ..Default::default()
+            },
+        );
+        d.settle();
+    };
+    let configure = |d: &mut Desktop, compact_width| {
+        d.input(Input::Configure(
+            "test".into(),
+            PluginPolicy {
+                compact_width,
+                ..Default::default()
+            },
+        ));
+        d.settle();
+    };
+    let capture = |d: &mut Desktop, name: &'static str| -> Result<f32> {
+        let rect = d.blob(BlobId::Anchor(Anchor::Dock)).contour.rect();
+        let pixels = d.capture(None)?;
+        assert_eq!(d.pixel(&pixels, rect.midpoint())[3], 255);
+        if let Some(dir) = std::env::var_os("ISLAND_EXPORT_COMPACT_FRAMES") {
+            crate::export_frames(dir.into(), vec![(name, pixels)]).unwrap();
+        }
+        Ok(rect.width)
+    };
+    let long = "沿着海岸的铁路线去看今年夏天最后一场日落";
+    publish(&mut d, long);
+    let original = capture(&mut d, "follow")?;
+    configure(
+        &mut d,
+        Some(CompactOverride {
+            mode: CompactMode::Stable,
+            width: 400,
+        }),
+    );
+    let wide = capture(&mut d, "stable-long")?;
+    assert!(wide > original + 100. && wide <= 400.);
+    publish(&mut d, "清晨海边");
+    assert_eq!(capture(&mut d, "stable-short")?, wide);
+    configure(&mut d, None);
+    publish(&mut d, long);
+    assert_eq!(capture(&mut d, "restored")?, original);
+    Ok(())
+}
+
+#[test]
+fn compact_width_keeps_the_adjacent_readout_visible() -> Result<()> {
+    let mut d = Desktop::new(2., false)?;
+    let mut previous = None;
+    d.activity(
+        "timer",
+        40,
+        ActivityViews {
+            compact_leading: Some(View::ring(0.72, None)),
+            compact_trailing: Some(View::text("25:00", TextStyle::Metric)),
+            ..Default::default()
+        },
+    );
+    for (name, label) in [
+        ("long", "沿着海岸的铁路线去看今年夏天最后一场日落"),
+        ("short", "清晨海边"),
+    ] {
+        d.activity(
+            "caption",
+            60,
+            ActivityViews {
+                compact_width: island_core::activity::CompactWidth::Stable {
+                    max: Some(320.),
+                    key: Some("track".into()),
+                },
+                compact_generation: 1,
+                compact_leading: Some(View::symbol("Music")),
+                compact_trailing: Some(View::text(label, TextStyle::Label)),
+                ..Default::default()
+            },
+        );
+        d.settle();
+        let dock = BlobId::Anchor(Anchor::Dock);
+        let rect = d.blob(dock).contour.rect();
+        let timer = d.stage.segments(&dock).nth(1).unwrap().rect;
+        assert!(rect.width > 320.);
+        if let Some(last) = previous {
+            assert_eq!((rect, timer), last);
+        }
+        previous = Some((rect, timer));
+        let pixels = d.capture(None)?;
+        assert_eq!(d.pixel(&pixels, rect.midpoint())[3], 255);
+        if let Some(dir) = std::env::var_os("ISLAND_EXPORT_COMPACT_FRAMES") {
+            crate::export_frames(dir.into(), vec![(name, pixels)]).unwrap();
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn interrupted_expansion_keeps_each_swap_chain_at_one_screen_origin() -> Result<()> {
     for position in [
         DockPosition::TaskbarRight,

@@ -406,7 +406,16 @@
 ---@field icon? IslandSymbolName
 ---@field color? IslandColor # 图文颜色，默认 ui.color.text.secondary。
 
+---@class IslandActivityCompact
+---@field leading? IslandView
+---@field trailing? IslandView
+---@field vertical? IslandView # 侧边竖排，宽度策略仅作用于横排。
+---@field max_width? number # 单元外宽上限，含内边距的有限正数 DIP。省略沿用主题。用户可按插件覆盖宽度和策略。
+---@field width_mode? "auto"|"stable"|"fixed" # 默认 auto 按内容定宽。stable 在同一 width_key 内保留最宽需求。fixed 以 max_width 为目标，必须提供上限。可用空间优先。
+---@field width_key? string # 仅 stable，非空。换值重新测量，省略时在本次 Activity 发布期间复用。
+
 ---@class IslandActivityViews: IslandViews
+---@field compact? IslandActivityCompact
 ---@field prevent_auto_hide? boolean # 0.4.14 起，请求暂停所在胶囊的自动隐藏，仅对可见单元生效。每次求值默认 false，受用户策略限制。
 ---@field active? boolean # 0.4.2 起，按需渠道中活跃的 Activity 自动参与 Dock 仲裁。每次求值默认 false。
 
@@ -565,7 +574,7 @@
 
 ---@alias IslandPreviewRequest {kind: "activity", channel: string}|{kind: "alert", channel: string, level: "peek"|"banner"|"prominent"}
 ---@class IslandPreviewResponse
----@field view IslandViews # Alert previews require both compact and expanded content.
+---@field view IslandActivityViews|IslandViews # Alert previews require both compact and expanded content.
 ---@field accent? IslandColor
 ---Return nil for an unsupported Channel. A failed callback or invalid View gives a
 ---generic preview failure without a desktop Alert. Native faults still stop the generation.
@@ -708,7 +717,7 @@
 ---@field tone? IslandPrefsTone
 
 ---@class IslandPrefsPreview: IslandPrefsNodeOptions
----@field view IslandViews
+---@field view IslandActivityViews|IslandViews
 ---@field accent? IslandColor
 
 ---@class IslandPrefsNumber: IslandPrefsNodeOptions
@@ -888,7 +897,7 @@
 ---@field compact_padding_x? number # Overrides optical padding at both ends.
 ---@field compact_padding_y? number
 ---@field compact_gap? number
----@field slot_max_width? number # Per horizontal Compact Slot.
+---@field slot_max_width? number # 每个横排 Compact Slot 的常规上限，Activity 可用 compact.max_width 请求额外空间。
 ---@field segment_inset? number
 ---@field segment_gap? number # Between Segment hit areas.
 ---@field segment_min_width? number

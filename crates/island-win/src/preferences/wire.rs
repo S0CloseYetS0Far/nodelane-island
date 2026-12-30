@@ -596,6 +596,41 @@ mod tests {
     }
 
     #[test]
+    fn compact_width_survives_preview_transport() -> io::Result<()> {
+        use island_core::{
+            activity::{ActivityViews, CompactMode, CompactOverride, CompactWidth},
+            prefs::PreviewResponse,
+        };
+        for compact_width in [
+            CompactWidth::Theme,
+            CompactWidth::Auto(420.5),
+            CompactWidth::Stable {
+                max: None,
+                key: Some("track".into()),
+            },
+            CompactWidth::Fixed(220.),
+        ] {
+            let preview = PreviewResponse {
+                views: ActivityViews {
+                    compact_width,
+                    compact_generation: 42,
+                    compact_override: Some(CompactOverride {
+                        mode: CompactMode::Stable,
+                        width: 304,
+                    }),
+                    ..Default::default()
+                },
+                accent: None,
+            };
+            let mut bytes = Vec::new();
+            Output::default().send(&mut bytes, &preview, MAX_SNAPSHOT, false)?;
+            let got: PreviewResponse = read(&mut bytes.as_slice(), MAX_SNAPSHOT, &[], &mut vec![])?;
+            assert_eq!(got, preview);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn preview_pager_keeps_manual_pages_and_unpaginated_grid_items() -> io::Result<()> {
         use island_core::{
             prefs::PreviewResponse,
@@ -917,6 +952,29 @@ mod tests {
         snapshot.error = Some("写入失败".into());
         let (same, new) = transfer(snapshot);
         assert!(Arc::ptr_eq(&page, &same) && !Arc::ptr_eq(&error, &new));
+    }
+
+    #[test]
+    fn compact_width_command_checks_the_range_before_dispatch() {
+        use island_core::activity::{CompactMode, CompactOverride};
+        for width in [0, 39, 40, 320, 800, 801] {
+            let pref = CompactOverride {
+                mode: CompactMode::Fixed,
+                width,
+            };
+            let mut bytes = Vec::new();
+            let cmd = Command::CompactWidth("probe".into(), Some(pref));
+            Output::default()
+                .send(&mut bytes, &Up::Batch(1, vec![cmd]), MAX_COMMAND, false)
+                .unwrap();
+            let received = Up::read(&mut bytes.as_slice());
+            assert_eq!(received.is_ok(), (40..=800).contains(&width));
+            if let Ok(Up::Batch(_, cmds)) = received {
+                assert!(
+                    matches!(&cmds[..], [Command::CompactWidth(id, Some(found))] if &**id == "probe" && *found == pref)
+                );
+            }
+        }
     }
 
     #[test]

@@ -129,7 +129,14 @@ impl Panel {
                         ChannelPolicy::Activity { .. } => None,
                         ChannelPolicy::Alert { level, .. } => Some(level),
                     };
-                    self.stage(tag, response.clone(), level, &name, cx)
+                    self.stage(
+                        tag,
+                        response.clone(),
+                        level,
+                        plugin.policy.compact_width,
+                        &name,
+                        cx,
+                    )
                 }
             };
             let controls = self.channel_controls(plugin, &id, &name, channel, available, cx);

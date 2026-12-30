@@ -84,7 +84,7 @@ local views = {
 
 宿主 0.4.2 起，`compact` 只填一侧时，在该 Slot 的根 View 上设 `frame = { w = "fit" }`，单单元胶囊就按内容宽度加两端边距收拢。`p.chip` 已自带 `fit`。只给子项设 `fit` 或同时填两侧时，胶囊沿用常规宽度规则。
 
-内置布局中，每个 Slot 最宽 132 DIP（`slot_max_width`），单单元胶囊的常规宽度下限为 168 DIP（`compact_min_width`），`fit` 时下限改为胶囊高度 34 DIP（`compact_height`）。这三项均可在[主题布局](../theme-layout.md)中调整。
+默认按[主题布局](../theme-layout.md)测量。内置主题中，每个 Slot 最宽 132 DIP（`slot_max_width`），单单元胶囊的常规宽度下限为 168 DIP（`compact_min_width`），`fit` 时下限改为胶囊高度 34 DIP（`compact_height`）。
 
 ```lua
 local ui = island.ui
@@ -92,6 +92,50 @@ local compact = { leading = ui.hstack {
   frame = { w = "fit" }, spacing = 6, ui.ring(0.4), ui.ring(0.7),
 } }
 ```
+
+#### 单元最大宽度与稳定宽度
+
+Activity 可在 `compact` 中声明横排单元的宽度。三个字段都省略时，原有插件的布局不变。沿用 `@api 1`。发布依赖这些字段的插件时，用 [`@min_host`](../header.md) 声明支持它们的最低宿主版本。
+
+默认跟随插件。用户在[插件设置](../../usage.md#调整单个插件的宽度)选择手动策略后，该插件全部 Activity 优先采用用户的模式和宽度，稳定模式仍读取插件的 `width_key`。用户设置由宿主管理，修改时直接重排已有视图，不触发 Lua 的 Settings 回调。
+
+| 字段 | 含义 |
+| --- | --- |
+| `max_width` | 有限正数 DIP，可用小数。包含左右内边距和两个 Slot 之间的间距，单元外的间距和「更多」入口另计。 |
+| `width_mode` | 默认 `"auto"` 按内容定宽。`"stable"` 保留本轮最宽需求，短内容在余下空间内整组居中。`"fixed"` 始终请求 `max_width`，必须提供该值。 |
+| `width_key` | 仅 `"stable"` 可用的非空字符串。更换时开始新一轮，省略时沿用同一次发布。它独立于 View 的 `key`。 |
+
+例如逐行更新读数，换对象时才允许重新收窄。
+
+```lua
+local ui = island.ui
+local act = island.activity {
+  id = "readout",
+  state = { track = "a", line = "沿着海岸的铁路线去看今年夏天最后一场日落" },
+  view = function(s)
+    local icon = ui.symbol("Music", { key = "icon" })
+    return {
+      compact = {
+        max_width = 320, width_mode = "stable", width_key = s.track,
+        leading = icon, trailing = ui.text(s.line, { key = "line", transition = "fade" }),
+      },
+      minimal = icon,
+    }
+  end,
+}
+-- 在内容变化时调用，保持同一个 Activity 句柄。
+-- act:set { line = "清晨海边" }             -- 同一首，保留宽度
+-- act:set { track = "b", line = "另一首" } -- 切歌，重新测量
+```
+
+只想让长标题多显示一些时，写 `compact = { max_width = 360, leading = ui.text(title) }`。固定读数可用 `compact = { width_mode = "fixed", max_width = 120, leading = ui.text(value) }`。使用 [`p.activity`](presentation.md) 时，可在返回前直接设置 `views.compact.max_width` 等字段。
+
+- 显式给出上限后，左右 Slot 都能使用额外空间，单单元可突破主题常规宽度范围。保留最小可交互宽度，内置主题单单元为 34 DIP，同舱单元为 26 DIP。跟随插件时内容自己的 `frame.w` 和 `frame.max_w` 仍生效。手动覆盖时，按钮外按内容定宽的文字可以突破自身的 `max_w`，固定宽度、外层容器和隐藏内容的约束保留。弹性空白和进度条不会单独申请额外空间。超长文字可选[单行滚动](content.md#单行滚动)。
+- 多单元先按主题保留常规内容宽度，余量在有需求的单元间平分，达到上限的单元让出剩余份额。空间变窄时先回收额外宽度，再按原规则精简或折叠。所有策略均受工作区和任务栏空隙限制。
+- `stable` 分别记录单单元和同舱单元的宽度。暂时收窄后有空间可恢复。切换策略、改变 `width_key`、结束或重新发布 Activity、重载插件会清除记录。省略 `max_width` 时仍受主题常规上限约束。
+- 这些选项仅用于 Activity 的横排 Compact。竖排、Minimal 和 Expanded 的尺寸规则不变。Alert 和 Transient 不接受自定义宽度策略。非法值会使本次更新失败，保留原状态和回调。
+
+### 背景和正文
 
 宿主 0.3.0 起，`expanded.background` 可在四个 Slot 下方铺满画布，0.4.7 起也支持图像。它不占排版空间，也不计入有效内容。宿主 0.4.10 起，顶层 `background` 可按相同规则铺满 Activity 所在的收起胶囊，见[主体背景](canvas.md#主体背景)。窄胶囊还可用顶层 `background_vertical` 单独提供竖排/Minimal 背景，缺省回退 `background`。Activity 和 Transient 可在 M / L / XL 的 `bottom` 放置滚动正文。
 

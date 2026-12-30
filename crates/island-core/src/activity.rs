@@ -251,9 +251,78 @@ pub struct ExpandedViews {
     pub background: Option<View>,
 }
 
+/// Lua 声明和用户偏好共用的横排 Compact 策略。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactMode {
+    Auto,
+    Stable,
+    Fixed,
+}
+
+impl CompactMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Stable => "stable",
+            Self::Fixed => "fixed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Auto, Self::Stable, Self::Fixed]
+            .into_iter()
+            .find(|mode| mode.name() == s)
+    }
+}
+
+/// 用户按插件覆盖宽度。未设置时遵循各自 Activity 的声明。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompactOverride {
+    pub mode: CompactMode,
+    pub width: u16,
+}
+
+impl CompactOverride {
+    pub const MIN: u16 = 40;
+    pub const MAX: u16 = 800;
+    pub const INITIAL: u16 = 320;
+
+    pub fn valid(self) -> bool {
+        (Self::MIN..=Self::MAX).contains(&self.width)
+    }
+}
+
+/// 横排 Compact 单元的外宽，含内边距，不含相邻单元间距。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum CompactWidth {
+    #[default]
+    Theme,
+    Auto(f32),
+    Stable {
+        max: Option<f32>,
+        key: Option<Arc<str>>,
+    },
+    Fixed(f32),
+}
+
+impl CompactWidth {
+    pub fn max_width(&self) -> Option<f32> {
+        match self {
+            Self::Theme => None,
+            Self::Auto(w) | Self::Fixed(w) => Some(*w),
+            Self::Stable { max, .. } => *max,
+        }
+    }
+}
+
 /// One View per Slot of every Presentation. Missing Slots stay empty.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ActivityViews {
+    pub compact_width: CompactWidth,
+    /// 同 ID 重新发布时，即使 End 被合并也要丢弃旧宽度。旧插件也能由用户选用稳定模式。
+    pub compact_generation: u64,
+    /// 只由宿主按插件策略填充，保留原声明以便随时恢复。
+    pub compact_override: Option<CompactOverride>,
     pub compact_leading: Option<View>,
     pub compact_trailing: Option<View>,
     pub compact_vertical: Option<View>,
@@ -265,6 +334,33 @@ pub struct ActivityViews {
     /// 窄胶囊（侧边竖排、Minimal）专用主体背景；缺省回退 `background`。
     pub background_vertical: Option<View>,
     pub expanded: ExpandedViews,
+}
+
+impl ActivityViews {
+    pub(crate) fn compact_mode(&self) -> Option<CompactMode> {
+        self.compact_override
+            .map(|o| o.mode)
+            .or(match self.compact_width {
+                CompactWidth::Theme => None,
+                CompactWidth::Auto(_) => Some(CompactMode::Auto),
+                CompactWidth::Stable { .. } => Some(CompactMode::Stable),
+                CompactWidth::Fixed(_) => Some(CompactMode::Fixed),
+            })
+    }
+
+    pub(crate) fn compact_max_width(&self) -> Option<f32> {
+        self.compact_override
+            .map(|o| f32::from(o.width))
+            .or_else(|| self.compact_width.max_width())
+    }
+
+    pub(crate) fn width_identity(&self) -> (u64, Option<&str>) {
+        let key = match &self.compact_width {
+            CompactWidth::Stable { key, .. } => key.as_deref(),
+            _ => None,
+        };
+        (self.compact_generation, key)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

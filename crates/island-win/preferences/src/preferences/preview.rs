@@ -5,7 +5,7 @@ use gpui::{
     Role, StatefulInteractiveElement, Styled, StyledImage, Window, img, px,
 };
 use island_core::{
-    activity::{ActivityViews, ExpandedSize, InterruptionLevel, Presentation},
+    activity::{ActivityViews, CompactOverride, ExpandedSize, InterruptionLevel, Presentation},
     prefs::PreviewResponse,
     stage::preview::Mode,
 };
@@ -36,6 +36,7 @@ pub(super) fn stage_frame(c: Colors) -> Div {
 
 pub(super) struct Tile {
     response: Arc<PreviewResponse>,
+    compact_width: Option<CompactOverride>,
     level: Option<InterruptionLevel>,
     presentation: Mode,
     scale: f32,
@@ -43,6 +44,15 @@ pub(super) struct Tile {
 }
 
 impl Tile {
+    // 首页、渠道卡片和插件内嵌预览共用此路径。只在离屏渲染线程按需复制视图。
+    fn effective_response(&self) -> std::borrow::Cow<'_, PreviewResponse> {
+        let mut response = std::borrow::Cow::Borrowed(self.response.as_ref());
+        if response.views.compact_override != self.compact_width {
+            response.to_mut().views.compact_override = self.compact_width;
+        }
+        response
+    }
+
     pub(super) fn draw(&self, renderer: &mut Option<PreviewRenderer>) {
         // 只有服务线程初始化；失败也封存结果，窗口用 get 读取，既不等待也不轮询。
         self.frame.get_or_init(|| {
@@ -52,7 +62,7 @@ impl Tile {
             let pixels = renderer
                 .as_mut()?
                 .pixels(
-                    &self.response,
+                    &self.effective_response(),
                     self.presentation,
                     self.level,
                     self.scale,
@@ -80,6 +90,15 @@ pub(super) struct Previews {
 }
 
 impl Previews {
+    #[cfg(test)]
+    pub(super) fn visible_widths(&self) -> Vec<Option<CompactOverride>> {
+        self.stages
+            .values()
+            .filter_map(|s| s.tile.as_ref())
+            .map(|tile| tile.effective_response().views.compact_override)
+            .collect()
+    }
+
     pub(super) fn begin(&mut self, window: &Window) {
         self.scale = window.scale_factor().clamp(1., 2.);
         for stage in self.stages.values_mut() {
@@ -163,6 +182,7 @@ impl Panel {
         id: u64,
         response: Arc<PreviewResponse>,
         level: Option<InterruptionLevel>,
+        compact_width: Option<CompactOverride>,
         name: &str,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -215,10 +235,13 @@ impl Panel {
             controls = controls.child(caption(c, label));
         }
 
+        let compact_width =
+            compact_width.filter(|_| level.is_none() && presentation != Mode::Vertical);
         let visible = stage.visible.clone();
         let cached = stage.tile.as_ref().filter(|tile| {
             visible.get()
                 && Arc::ptr_eq(&tile.response, &response)
+                && tile.compact_width == compact_width
                 && tile.level == level
                 && tile.presentation == presentation
                 && tile.scale == scale
@@ -226,6 +249,7 @@ impl Panel {
         if visible.get() && cached.is_none() {
             stage.pending = Some(Arc::new(Tile {
                 response,
+                compact_width,
                 level,
                 presentation,
                 scale,

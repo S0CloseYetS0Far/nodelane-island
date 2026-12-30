@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use island_core::{
     AutoHideDelay, DockPosition, HotkeyConfig, IslandScale, MinimalThreshold, MonitorPolicy,
     ReducedMotionPolicy,
-    activity::{ChannelId, ChannelPolicy, InterruptionLevel, Residency},
+    activity::{ChannelId, ChannelPolicy, CompactOverride, InterruptionLevel, Residency},
     hotkey::Bindings,
     prefs::{
         SettingKind, SettingValue,
@@ -298,6 +298,20 @@ impl Runtime {
     pub(super) fn enable(&self, id: &str, enabled: bool) -> Result<()> {
         self.spec(id)?;
         self.submit(vec![edit(&["plugins", id, "enabled"], true, enabled)])
+    }
+
+    pub(super) fn compact_width(&self, id: &str, pref: Option<CompactOverride>) -> Result<()> {
+        self.spec(id)?;
+        ensure!(
+            pref.is_none_or(CompactOverride::valid),
+            "横排宽度超出可调范围"
+        );
+        let value = pref.map(island_script::compact_width_to_toml);
+        self.submit(vec![ConfigEdit::new(
+            &["plugins", id, "compact_width"],
+            None,
+            value.as_ref(),
+        )])
     }
 
     pub(super) fn notification_source(

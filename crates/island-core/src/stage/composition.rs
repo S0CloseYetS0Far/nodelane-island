@@ -169,14 +169,39 @@ impl<M: TextMeasurer> Stage<M> {
                     layout::expanded_with_scroll(v, tier, limits, context, scroll, metrics)
                 }
             }
-            Form::Compact(kind, limit) => layout::compact_with_metrics(
-                v,
-                f32::from_bits(limit),
-                kind,
-                prune,
-                context,
-                metrics,
-            ),
+            Form::Compact(kind, limit) => {
+                // 展开迁移只测量留下的内容，不读写收起时的宽度。
+                let retained = if let Owner::Activity(id) = owner
+                    && omit.is_none()
+                    && v.compact_mode() == Some(CompactMode::Stable)
+                {
+                    let widths = self.compact_widths.entry(id.clone()).or_default();
+                    Some(&mut widths[usize::from(kind == CompactKind::Single)])
+                } else {
+                    None
+                };
+                let layout = layout::compact_with_metrics(
+                    v,
+                    f32::from_bits(limit),
+                    retained.as_deref().copied().unwrap_or(0.),
+                    kind,
+                    prune,
+                    context,
+                    metrics,
+                );
+                if let Some(width) = retained
+                    && layout.size.width > *width
+                {
+                    // 端盖补偿等变化会提高同 Key 的保留值，旧位置的缓存随之失效。
+                    if *width > 0. {
+                        self.cache.retain(|k, _| {
+                            &k.owner != owner || !matches!(k.form, Form::Compact(..))
+                        });
+                    }
+                    *width = layout.size.width;
+                }
+                layout
+            }
             Form::Minimal => layout::narrow(
                 v,
                 v.minimal.as_ref(),
@@ -1148,16 +1173,22 @@ impl<M: TextMeasurer> Stage<M> {
         if self.density_hover.take_if(|(id, _)| blocked(*id)).is_some() {
             self.peek_origin = None;
         }
+        self.compact_widths
+            .retain(|id, _| self.arbiter.activity(id).is_some());
         self.cache.retain(|k, layout| match &k.owner {
             Owner::Overflow(_) => false,
             Owner::Activity(id) => {
-                self.arbiter.activity(id).is_some()
-                    && (!matches!(k.form, Form::Expanded(_))
-                        || self.arbiter.decision().is_expanded(&k.owner)
-                        || !layout
-                            .primitives
-                            .iter()
-                            .any(|p| matches!(p.paint, Paint::ScrollText(_))))
+                self.arbiter.activity(id).is_some_and(|a| {
+                    // 邻居刷新时余宽可以连续变化，迁移后内容为空的排版也要回收。
+                    a.views.compact_mode().is_none()
+                        || !matches!(k.form, Form::Compact(CompactKind::Segment { .. }, _))
+                        || Arc::strong_count(layout) > 1
+                }) && (!matches!(k.form, Form::Expanded(_))
+                    || self.arbiter.decision().is_expanded(&k.owner)
+                    || !layout
+                        .primitives
+                        .iter()
+                        .any(|p| matches!(p.paint, Paint::ScrollText(_))))
             }
             Owner::Alert(id) => self.arbiter.alert(id).is_some(),
         });

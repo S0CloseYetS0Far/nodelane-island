@@ -26,10 +26,13 @@ impl CapsuleBudget {
     }
 
     fn total(&self, plans: &[SegmentPlan]) -> f32 {
+        self.total_length(plans.iter().map(|p| self.length(p.layout.size)))
+    }
+
+    fn total_length(&self, lengths: impl Iterator<Item = f32>) -> f32 {
         let mut count = 0;
         let mut length = 0.;
-        for plan in plans {
-            let n = self.length(plan.layout.size);
+        for n in lengths {
             if n > 0. {
                 length += n;
                 count += 1;
@@ -322,7 +325,7 @@ impl<M: TextMeasurer> Stage<M> {
             self.single_compact(
                 owners.pop().expect("单个单元"),
                 expanded,
-                &budget.metrics,
+                &budget,
                 selector.map(|_| anchor),
                 minimal,
             )
@@ -361,6 +364,9 @@ impl<M: TextMeasurer> Stage<M> {
                     }
                 }
                 if plans.len() > 1 {
+                    if !side {
+                        self.share_compact_width(&mut plans, &budget);
+                    }
                     self.fit_segments(anchor, &mut plans, focus, &budget, peek.is_some(), opened);
                     self.fit_protected(&mut plans, &mut budget);
                 }
@@ -411,12 +417,23 @@ impl<M: TextMeasurer> Stage<M> {
         &mut self,
         owner: Owner,
         expanded: Option<(&Owner, ExpandedSize)>,
-        c: &CapsuleMetrics,
+        budget: &CapsuleBudget,
         selector: Option<Anchor>,
         minimal: bool,
     ) -> (Vec<SegmentPlan>, Size) {
+        let c = &budget.metrics;
         let mut entry = selector.map(|a| self.segment_plan(Owner::Overflow(a), Form::Selector, c));
-        let max_width = c.compact_max_width;
+        // 三点在单元之外。插件上限只约束扣除入口后的正文，主题上限仍约束默认胶囊。
+        let max_width = if let Owner::Activity(id) = &owner
+            && self
+                .arbiter
+                .activity(id)
+                .is_some_and(|a| a.views.compact_max_width().is_some())
+        {
+            budget.limit
+        } else {
+            c.compact_max_width
+        };
         let mut gap = c.segment_gap;
         if let Some(e) = &mut entry {
             if e.layout.size.width >= max_width {
@@ -547,6 +564,34 @@ impl<M: TextMeasurer> Stage<M> {
         }
     }
 
+    /// 先保留普通 Compact 的占用，再平分余宽。只有超出份额的单元才需要重排。
+    fn share_compact_width(&mut self, plans: &mut [SegmentPlan], budget: &CapsuleBudget) {
+        if !plans.iter().any(|p| p.layout.compact_extra > 0.)
+            || budget.total(plans) <= budget.threshold
+        {
+            return;
+        }
+        // 逐项还原常规占用，避免两个较大的累加值相减吃掉余宽的精度。
+        let base = budget.total_length(
+            plans
+                .iter()
+                .map(|p| p.layout.size.width - p.layout.compact_extra),
+        );
+        let share = layout::fair_share(
+            plans.iter().map(|p| p.layout.compact_extra),
+            (budget.threshold - base).max(0.),
+        );
+        for p in plans {
+            let wanted = p.layout.compact_extra;
+            if wanted > share
+                && let Form::Compact(kind, _) = p.form
+            {
+                let limit = p.layout.size.width - wanted + share;
+                self.change_form(p, Form::compact(kind, limit), &budget.metrics);
+            }
+        }
+    }
+
     fn shrink_segment(&mut self, plan: &mut SegmentPlan, budget: &CapsuleBudget) -> f32 {
         let c = &budget.metrics;
         let saved = budget.length(plan.layout.size)
@@ -573,7 +618,11 @@ impl<M: TextMeasurer> Stage<M> {
         expanded: Option<&Owner>,
     ) {
         let mut width = budget.total(plans);
-        if width <= budget.threshold {
+        if width <= budget.threshold
+            // 同一份余宽按单元分配再累加，可能多出几个浮点末位。
+            || width <= budget.threshold * (1. + 4. * f32::EPSILON)
+                && plans.iter().any(|p| p.layout.compact_extra > 0.)
+        {
             return;
         }
         let mut order: Vec<_> = (0..plans.len())
@@ -663,8 +712,12 @@ impl<M: TextMeasurer> Stage<M> {
             let last = plans.len() - 1;
             for i in [Some(0), (last != 0).then_some(last)].into_iter().flatten() {
                 let p = &mut plans[i];
-                let form = Form::segment(i == 0, false, limit);
-                if matches!(p.form, Form::Compact(..)) && p.form != form {
+                if let Form::Compact(_, old) = p.form {
+                    // 折叠只改变端盖位置，不能重新放大已被收回的额外宽度。
+                    let form = Form::segment(i == 0, false, f32::from_bits(old).min(limit));
+                    if form == p.form {
+                        continue;
+                    }
                     width -= p.layout.size.width;
                     self.change_form(p, form, c);
                     width += p.layout.size.width;

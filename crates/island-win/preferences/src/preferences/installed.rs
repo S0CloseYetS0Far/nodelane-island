@@ -8,9 +8,10 @@ use gpui_component::{
     Disableable, Icon, IconName,
     button::ButtonVariants,
     menu::{PopupMenu, PopupMenuItem},
+    slider::{Slider, SliderEvent, SliderState},
     tooltip::Tooltip,
 };
-use island_core::activity::{ActivityId, Residency};
+use island_core::activity::{ActivityId, ChannelPolicy, CompactMode, CompactOverride, Residency};
 use island_core::prefs::{
     PluginHealth, Subpage,
     store::Action,
@@ -296,6 +297,13 @@ impl Panel {
                 body = body.child(group(c).child(setting(c, label, Some(description), switch)));
             }
         }
+        let has_width = plugin.policy.compact_width.is_some()
+            || plugin
+                .channels(None)
+                .any(|c| matches!(c.policy, ChannelPolicy::Activity { .. }));
+        if has_width && selected == 0 {
+            body = body.child(self.width_settings(plugin, w, cx));
+        }
         if let Some(session) = session.filter(|_| !tabs.is_empty()) {
             return body.child(self.business(plugin, session, selected, width, w, cx));
         }
@@ -307,12 +315,124 @@ impl Panel {
         {
             body.child(caption(c, "正在加载插件设置…"))
         } else if plugin.schema.is_empty() {
-            body.when(plugin.notification_sources.is_empty(), |d| {
+            body.when(!has_width && plugin.notification_sources.is_empty(), |d| {
                 d.child(empty(c, "\u{e713}", "此插件没有可调整的设置"))
             })
         } else {
             body.child(self.settings(plugin, w, cx))
         }
+    }
+
+    fn width_settings(&mut self, plugin: &Plugin, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        use CompactMode::*;
+        let c = self.colors;
+        let locked = self.snapshot.config_error.is_some();
+        let id = plugin.id.clone();
+        let pref = plugin.policy.compact_width;
+        let choices = [
+            (None, "跟随插件", "按插件和主题的默认方式显示。"),
+            (Some(Auto), "自动宽度", "随内容长短调整，直到达到上限。"),
+            (
+                Some(Stable),
+                "稳定宽度",
+                "保留本次活动所需的最宽尺寸，短内容居中。",
+            ),
+            (
+                Some(Fixed),
+                "固定宽度",
+                "无论内容长短，都尽量保持指定宽度。",
+            ),
+        ];
+        let selected = choices
+            .iter()
+            .position(|(m, ..)| *m == pref.map(|p| p.mode))
+            .expect("包含所有宽度策略");
+        let name = "收起时的横排宽度";
+        let mode = combo(
+            key(("compact-mode", &id)),
+            name,
+            choices.iter().map(|(_, s, _)| (*s).into()).collect(),
+            selected,
+            locked,
+            cx.processor(move |panel, i: usize, _, cx| {
+                let next = choices[i].0.map(|mode| CompactOverride {
+                    mode,
+                    width: pref.map_or(CompactOverride::INITIAL, |p| p.width),
+                });
+                if next != pref {
+                    panel.send(Command::CompactWidth(id.clone(), next), cx);
+                }
+            }),
+        )
+        .w(control::MONITOR_COMBO);
+        let card = group(c).child(setting(c, name, Some(choices[selected].2), mode));
+        let detail = self.detail.as_mut().expect("宽度设置仅在插件详情中显示");
+        let Some(pref) = pref else {
+            detail.width_slider = None;
+            return card;
+        };
+        // 滑块只属于当前插件详情。拖动时更新读数，释放或键盘步进后提交一次。
+        let (saved, slider) = detail.width_slider.get_or_insert_with(|| {
+            let state = cx.new(|_| {
+                SliderState::new()
+                    .min(f32::from(CompactOverride::MIN))
+                    .max(f32::from(CompactOverride::MAX))
+                    .step(1.)
+                    .default_value(f32::from(pref.width))
+            });
+            cx.subscribe(&state, |p, sender, event: &SliderEvent, cx| {
+                if let SliderEvent::Release(value) = event
+                    && p.snapshot.config_error.is_none()
+                    && let Some(detail) = &p.detail
+                    && detail.tab.is_settings()
+                    && let Some((saved, current)) = &detail.width_slider
+                    && *current == sender
+                {
+                    let pref = CompactOverride {
+                        mode: saved.mode,
+                        width: value.start().round() as u16,
+                    };
+                    p.send(Command::CompactWidth(detail.id.clone(), Some(pref)), cx);
+                }
+                cx.notify();
+            })
+            .detach();
+            (pref, state)
+        });
+        if *saved != pref {
+            *saved = pref;
+            slider.update(cx, |s, cx| s.set_value(f32::from(pref.width), w, cx));
+        }
+        let value = slider.read(cx).value().start().round() as u16;
+        let label = if pref.mode == Fixed {
+            "固定宽度"
+        } else {
+            "最大宽度"
+        };
+        let control = row()
+            .w(control::MONITOR_COMBO)
+            .child(
+                focus_target(row())
+                    .flex_1()
+                    .px(space::INSET)
+                    .h(control::HEIGHT)
+                    .child(
+                        Slider::new(slider)
+                            .disabled(locked)
+                            .accessibility_label(format!("{label}，{value} DIP")),
+                    ),
+            )
+            .child(
+                caption(c, format!("{value} DIP"))
+                    .w(control::SEGMENT_MIN)
+                    .text_right(),
+            );
+        card.child(setting_divider(c)).child(setting(
+            c,
+            label,
+            Some("包含图标和留白。空间不足时会收窄。"),
+            control,
+        ))
     }
 
     fn installed_identity(&self, plugin: &Plugin, cx: &Context<Self>) -> Div {

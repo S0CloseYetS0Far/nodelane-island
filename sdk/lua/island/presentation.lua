@@ -247,7 +247,7 @@ function p.alert(spec)
 end
 
 ---@param spec IslandPresentationSpec
----@return IslandViews
+---@return IslandActivityViews
 function p.activity(spec)
   local views = p.alert(spec)
   views.minimal = ui.symbol(spec.icon, { key = "icon", size = size.icon, color = spec.color })

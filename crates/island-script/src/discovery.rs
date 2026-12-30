@@ -7,8 +7,8 @@ mod schema;
 use config::Config;
 pub(crate) use config::validate_edits;
 pub use config::{
-    alert_sound_from_overrides, bindings_from_overrides, dock_position_to_toml,
-    monitor_policy_to_toml,
+    alert_sound_from_overrides, bindings_from_overrides, compact_width_to_toml,
+    dock_position_to_toml, monitor_policy_to_toml,
 };
 use island_core::{
     AutoHideDelay, DockPosition, IslandScale, MinimalThreshold, MonitorPolicy,

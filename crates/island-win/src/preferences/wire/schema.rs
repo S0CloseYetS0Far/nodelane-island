@@ -139,7 +139,8 @@ variants!(
     KeepVisibleDuringActivity(value),
     Theme(choice),
     PumpStats(enabled),
-    OpenActivity(id)
+    OpenActivity(id),
+    CompactWidth(id, value)
 );
 variants!(Open, Config, Logs, State, Source(path), PluginDirectory(id));
 variants!(
@@ -312,6 +313,7 @@ record!(
     name,
     enabled,
     priority,
+    compact_width,
     channels,
     channel_meta,
     sounds,
@@ -681,6 +683,27 @@ variants!(
     Failed(reason)
 );
 variants!(ExpandedSize, S, M, L, Xl);
+variants!(CompactMode, Auto, Stable, Fixed);
+impl Wire for CompactOverride {
+    fn put(&self, out: &mut Output) {
+        self.mode.put(out);
+        self.width.put(out);
+    }
+    fn get(input: &mut Input<'_>) -> Option<Self> {
+        let pref = Self {
+            mode: CompactMode::get(input)?,
+            width: u16::get(input)?,
+        };
+        pref.valid().then_some(pref)
+    }
+}
+variants!(
+    CompactWidth,
+    Theme,
+    Auto(width),
+    Stable { max, key },
+    Fixed(width)
+);
 record!(
     ExpandedViews,
     size,
@@ -695,6 +718,9 @@ record!(
 );
 record!(
     ActivityViews,
+    compact_width,
+    compact_generation,
+    compact_override,
     compact_leading,
     compact_trailing,
     compact_vertical,
